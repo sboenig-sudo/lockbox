@@ -1,11 +1,41 @@
 'use strict';
-const CACHE='lockbox-shell-0.3.2';
-const FILES=['./index.html','./style.css','./app.js','./lan.js','./pdf.js','./pdf.worker.js','./manifest.webmanifest','./icon-192.png','./icon-512.png'];
-self.addEventListener('install',event=>{event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(FILES)));});
-// Do not forcibly activate an updated worker while the old app is in use.
-self.addEventListener('activate',event=>{event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('lockbox-shell-')&&k!==CACHE).map(k=>caches.delete(k)))));});
-self.addEventListener('fetch',event=>{const url=new URL(event.request.url);if(event.request.method!=='GET'||url.origin!==self.location.origin)return;
-if(event.request.mode==='navigate'){event.respondWith(caches.match(new URL('./index.html',self.location.href)).then(r=>r||Response.error()));return;}
-const allowed=FILES.map(f=>new URL(f,self.location.href).href);
-if(allowed.includes(url.href)){event.respondWith(caches.match(event.request).then(r=>r||Response.error()));}
+
+const CACHE = 'lockbox-shell-0.3.3';
+const FILES = [
+  'index.html', 'style.css', 'app.js', 'lan.js',
+  'pdf.js', 'pdf.worker.js', 'manifest.webmanifest',
+  'icon-192.png', 'icon-512.png'
+].map(file => new URL(file, self.registration.scope).href);
+
+self.addEventListener('install', event => {
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE);
+    await cache.addAll(FILES.map(url =>
+      new Request(url, { cache: 'reload' })
+    ));
+    await self.skipWaiting();
+  })());
+});
+
+self.addEventListener('activate', event => {
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys
+      .filter(key => key.startsWith('lockbox-shell-') && key !== CACHE)
+      .map(key => caches.delete(key)));
+  })());
+});
+
+self.addEventListener('fetch', event => {
+  const request = event.request;
+  if (request.method !== 'GET') return;
+  if (new URL(request.url).origin !== self.location.origin) return;
+
+  const url = request.mode === 'navigate' ? FILES[0] : request.url;
+  if (!FILES.includes(url)) return;
+
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE);
+    return (await cache.match(url)) || Response.error();
+  })());
 });
