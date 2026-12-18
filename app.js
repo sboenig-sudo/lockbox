@@ -45,7 +45,7 @@ function enter(which){clearPreview();scope=which;folder=null;search='';searchOpe
 function home(){if(!session)return;clearPreview();scope=null;folder=null;search='';searchOpen=false;selected=null;view='home';render();window.scrollTo(0,0);}
 function goFolder(id){folder=id||null;search='';searchOpen=false;selected=null;clearPreview();view='files';render();window.scrollTo(0,0);}
 function topButtons(){const show=!!session;$('#settings').hidden=!show;$('#lock').hidden=!show;$('#switch-scope').hidden=!(show&&scope);$('#overview-nav').hidden=!(show&&scope&&(view==='doc'||(view==='files'&&(folder||searchOpen))));}
-function render(){topButtons();clearPreview();app.classList.remove('pdf-document');if(!session){renderLogin();return;}if(view==='home'){app.innerHTML='<section class="hero"><img src="icon-192.png" alt=""><h1>LOCK<span class="accent">BOX</span></h1><p>Persönlich. Sicher. Lokal.</p></section><div class="scope-grid">'+SCOPES.map(k=>'<button class="scope-tile" data-act="enter" data-id="'+k+'">'+icon(k==='privat'?'home':'users')+'<span>'+LABEL[k]+'</span><small>'+session[k].state.files.length+' Dateien</small></button>').join('')+'</div><div class="actions centered">'+btn('backup','Datensicherung','backup')+btn('sync','Datenabgleich','sync')+'</div>';return;}if(view==='files')return renderFiles();if(view==='doc')return renderDoc();if(view==='settings')return renderSettings();}
+function render(){topButtons();clearPreview();app.classList.remove('pdf-document');document.body.classList.remove('pdf-view');if(!session){renderLogin();return;}if(view==='home'){app.innerHTML='<section class="hero"><img src="icon-192.png" alt=""><h1>LOCK<span class="accent">BOX</span></h1><p>Persönlich. Sicher. Lokal.</p></section><div class="scope-grid">'+SCOPES.map(k=>'<button class="scope-tile" data-act="enter" data-id="'+k+'">'+icon(k==='privat'?'home':'users')+'<span>'+LABEL[k]+'</span><small>'+session[k].state.files.length+' Dateien</small></button>').join('')+'</div><div class="actions centered">'+btn('backup','Datensicherung','backup')+btn('sync','Datenabgleich','sync')+'</div>';return;}if(view==='files')return renderFiles();if(view==='doc')return renderDoc();if(view==='settings')return renderSettings();}
 function renderLogin(){app.innerHTML='<section class="center panel"><img src="icon-192.png" class="logo-large" alt=""><h1>'+(stored?'Anmelden':'LOCKBOX einrichten')+'</h1><p class="subtitle">'+(stored?'Deine geschützte Dokumentenablage':'Ein Passwort für beide getrennten Bereiche.')+'</p><form id="loginform"><label for="pw">Passwort</label><input id="pw" type="password" autocomplete="'+(stored?'current-password':'new-password')+'" required '+(!stored?'minlength="12"':'')+'>'+(!stored?'<label for="pw2">Passwort wiederholen</label><input id="pw2" type="password" minlength="12" autocomplete="new-password" required><p class="hint">Mindestens 12 Zeichen, möglichst eine lange einzigartige Passphrase. Ohne Passwort ist keine Wiederherstellung möglich.</p>':'')+'<button class="primary wide" type="submit">'+(stored?'Anmelden':'Tresore erstellen')+'</button><p class="error" id="login-error"></p></form></section>';$('#loginform').addEventListener('submit',login);}
 async function login(ev){ev.preventDefault();if(busy)return;const pw=$('#pw').value,field=$('#login-error');if(!stored&&(pw.length<12||pw!==$('#pw2').value)){field.textContent='Die Passwörter stimmen nicht überein oder sind zu kurz.';return;}busy=true;const button=ev.target.querySelector('button');button.disabled=true;field.textContent='Tresore werden '+(stored?'entschlüsselt …':'verschlüsselt …');const gen=epoch;try{const existing=await readAll(),out={},updates={},base=await passwordKey(pw);if(!!existing.privat!==!!existing.versammlung)throw Error('Ein Tresor fehlt. Bitte nicht neu einrichten; Sicherung prüfen.');for(const k of SCOPES){let e=existing[k];const salt=e?e.salt:b64(random(16));const key=await deriveVaultKey(base,salt);const state=e?await openEnvelope(e,key,k):initial(k);if(!e){e=await seal(k,state,key,salt);updates[k]=e;}out[k]={key,e,state};}if(Object.keys(updates).length)await persist(updates,{privat:null,versammlung:null});stored=true;if(gen!==epoch)return;session=out;credentialKey=base;activity=time();view='home';scope=null;folder=null;render();navigator.storage?.persist?.().catch(()=>{});}catch(e){field.textContent=e.message;}finally{busy=false;button.disabled=false;}}
 function folderPath(id,s=st()){const result=[];let cursor=id;while(cursor){const f=s.folders.find(x=>x.id===cursor);if(!f)break;result.unshift(f);cursor=f.parent;}return result;}
@@ -93,8 +93,8 @@ function renderFiles(){
 function actualMime(f){const data=unb64(f.data.slice(0,Math.min(f.data.length,64)));const head=String.fromCharCode(...data);if(head.startsWith('%PDF-'))return'application/pdf';if(data[0]===137&&head.slice(1,4)==='PNG')return'image/png';if(data[0]===255&&data[1]===216&&data[2]===255)return'image/jpeg';if(head.startsWith('GIF87a')||head.startsWith('GIF89a'))return'image/gif';if(head.startsWith('RIFF')&&head.slice(8,12)==='WEBP')return'image/webp';if(/\.(txt|csv)$/i.test(f.name))return'text/plain';return'application/octet-stream';}
 function blobFor(f){return new Blob([unb64(f.data)],{type:actualMime(f)});}
 // Fit the page using both available dimensions, preserving the original proportions.
-function pdfPageSize(base,width,height,fit,dpr=1){
-  const scale=Math.min(width/base.width,fit?height/base.height:Infinity);
+function pdfPageSize(base,width,height,dpr=1){
+  const scale=Math.min(width/base.width,height/base.height);
   const cssWidth=Math.max(1,Math.floor(base.width*scale));
   const cssHeight=Math.max(1,Math.floor(base.height*scale));
   const ratio=Math.min(Math.max(1,dpr),2,Math.sqrt(10000000/(cssWidth*cssHeight)));
@@ -131,24 +131,20 @@ function showPdf(file,container){
       const doc=await owner.loadingTask.promise;
       if(owner.disposed)return;
       if(doc.numPages>500)throw Error('Das Dokument hat zu viele Seiten für die integrierte Vorschau.');
-      container.innerHTML='<div class="pdf-toolbar"><div class="pdf-pagination"><button type="button" class="ghost" id="pdf-prev" aria-label="Vorherige Seite">‹</button><span id="pdf-count" aria-live="polite"></span><button type="button" class="ghost" id="pdf-next" aria-label="Nächste Seite">›</button></div><button type="button" class="ghost" id="pdf-mode" aria-pressed="false">Seitenbreite</button></div><div class="pdf-stage" aria-busy="true"></div>';
-      const stage=container.querySelector('.pdf-stage'),prev=container.querySelector('#pdf-prev'),next=container.querySelector('#pdf-next'),count=container.querySelector('#pdf-count'),mode=container.querySelector('#pdf-mode');
-      let number=1,fit=true,lastLayout='';
+      container.innerHTML='<div class="pdf-toolbar" id="pdf-toolbar"'+(doc.numPages===1?' hidden':'')+'><div class="pdf-pagination"><button type="button" class="ghost" id="pdf-prev" aria-label="Vorherige Seite">‹</button><span id="pdf-count" aria-live="polite"></span><button type="button" class="ghost" id="pdf-next" aria-label="Nächste Seite">›</button></div></div><div class="pdf-stage" aria-busy="true"></div>';
+      const stage=container.querySelector('.pdf-stage'),prev=container.querySelector('#pdf-prev'),next=container.querySelector('#pdf-next'),count=container.querySelector('#pdf-count');
+      let number=1,lastLayout='';
       function controls(){
         prev.hidden=next.hidden=doc.numPages===1;
         prev.disabled=number===1;next.disabled=number===doc.numPages;
         count.textContent='Seite '+number+' / '+doc.numPages;
-        mode.textContent=fit?'Seitenbreite':'Ganze Seite';
-        mode.setAttribute('aria-pressed',String(!fit));
-        stage.classList.toggle('width-mode',!fit);
       }
       function sizeStage(){
         const viewportHeight=Math.min(window.innerHeight,window.visualViewport?.height||window.innerHeight);
         // Measure the position at the top of the document, not the current scroll offset.
         const top=stage.getBoundingClientRect().top+window.scrollY;
-        const height=Math.max(48,Math.floor(viewportHeight-top-12));
-        if(stage.style.height!==height+'px')stage.style.height=height+'px';
-        return {width:stage.clientWidth,height:stage.clientHeight};
+        const height=Math.max(24,Math.floor(viewportHeight-top-8));
+        return {width:stage.clientWidth,height};
       }
       function fail(error){
         if(owner.disposed)return;
@@ -159,17 +155,17 @@ function showPdf(file,container){
         if(owner.disposed)return;
         const {width,height}=sizeStage();
         if(width<1||height<1)return;
-        const layout=[number,fit,width,height,window.devicePixelRatio||1].join(':');
+        const layout=[number,width,height,window.devicePixelRatio||1].join(':');
         if(lastLayout===layout)return;
         lastLayout=layout;
-        const request=++owner.generation,pageNumber=number,fitPage=fit;
+        const request=++owner.generation,pageNumber=number;
         owner.renderTask?.cancel();
         stage.setAttribute('aria-busy','true');
         let canvas=null,task=null;
         try{
           const page=await doc.getPage(pageNumber);
           if(owner.disposed||request!==owner.generation)return;
-          const size=pdfPageSize(page.getViewport({scale:1}),width,height,fitPage,window.devicePixelRatio||1);
+          const size=pdfPageSize(page.getViewport({scale:1}),width,height,window.devicePixelRatio||1);
           const viewport=page.getViewport({scale:size.renderScale});
           canvas=document.createElement('canvas');
           canvas.className='pdf-page';
@@ -182,7 +178,7 @@ function showPdf(file,container){
           await task.promise;
           if(owner.disposed||request!==owner.generation)return;
           if(owner.canvas){owner.canvas.width=0;owner.canvas.height=0;}
-          owner.canvas=canvas;stage.replaceChildren(canvas);
+          owner.canvas=canvas;stage.style.height=size.cssHeight+'px';stage.replaceChildren(canvas);
           stage.removeAttribute('aria-busy');
         }catch(error){
           if(!owner.disposed&&request===owner.generation&&error?.name!=='RenderingCancelledException')fail(error);
@@ -203,8 +199,8 @@ function showPdf(file,container){
         stage.replaceChildren();stage.scrollTop=0;number=pageNumber;lastLayout='';controls();schedule();
       }
       prev.onclick=()=>changePage(number-1);next.onclick=()=>changePage(number+1);
-      mode.onclick=()=>{fit=!fit;stage.scrollTop=0;controls();lastLayout='';schedule();};
       controls();
+      window.scrollTo(0,0);
       owner.resizeHandler=schedule;
       window.addEventListener('resize',schedule);
       window.visualViewport?.addEventListener('resize',schedule);
@@ -217,7 +213,9 @@ function showPdf(file,container){
   })();
 }
 
-function renderDoc(){const f=st().files.find(x=>x.id===selected);if(!f){goFolder(folder);return;}app.innerHTML='<div class="titlebar"><button class="ghost" data-act="back">‹ Zurück</button><small>'+LABEL[scope]+'</small></div><h1 class="doc-title">'+esc(f.name)+'</h1><p class="muted">'+esc(fsize(f.size))+' · '+esc(fmt(f.created))+'</p><div class="doc-preview" id="preview"></div><div class="doc-actions">'+btn('email','E-Mail versenden','mail')+btn('print','Drucken','print')+btn('export','Datei exportieren','download')+(scope==='privat'?btn('share','Teilen / AirDrop','share'):'')+btn('move','Verschieben','move')+btn('rename','Umbenennen','rename')+btn('delete','Löschen','trash','danger')+'</div>';const p=$('#preview'),mime=actualMime(f);if(mime.startsWith('image/')){previewUrl=URL.createObjectURL(blobFor(f));const img=document.createElement('img');img.src=previewUrl;img.alt=f.name;p.append(img);}else if(mime==='application/pdf'){app.classList.add('pdf-document');showPdf(f,p);}else if(mime==='text/plain'){const pre=document.createElement('pre');pre.textContent=new TextDecoder().decode(unb64(f.data)).slice(0,1000000);p.append(pre);}else{p.innerHTML='<div class="empty">'+icon('file')+'<p>Vorschau für dieses Format nicht verfügbar.</p><small>Die Originaldatei bleibt unverändert erhalten.</small></div>';}}
+function renderDoc(){const f=st().files.find(x=>x.id===selected);if(!f){goFolder(folder);return;}const mime=actualMime(f),isPdf=mime==='application/pdf';
+  const heading=isPdf?'<div class="pdf-heading"><button type="button" class="ghost pdf-back" data-act="back" aria-label="Zurück zum Ordner">‹ <span>Zurück</span></button><div class="pdf-heading-info"><h1 class="doc-title" title="'+esc(f.name)+'">'+esc(f.name)+'</h1><p class="muted">'+LABEL[scope]+' · '+esc(fsize(f.size))+' · '+esc(fmt(f.created))+'</p></div></div>':'<div class="titlebar"><button class="ghost" data-act="back">‹ Zurück</button><small>'+LABEL[scope]+'</small></div><h1 class="doc-title">'+esc(f.name)+'</h1><p class="muted">'+esc(fsize(f.size))+' · '+esc(fmt(f.created))+'</p>';
+  app.innerHTML=heading+'<div class="doc-preview" id="preview"></div><div class="doc-actions">'+btn('email','E-Mail versenden','mail')+btn('print','Drucken','print')+btn('export','Datei exportieren','download')+(scope==='privat'?btn('share','Teilen / AirDrop','share'):'')+btn('move','Verschieben','move')+btn('rename','Umbenennen','rename')+btn('delete','Löschen','trash','danger')+'</div>';const p=$('#preview');if(mime.startsWith('image/')){previewUrl=URL.createObjectURL(blobFor(f));const img=document.createElement('img');img.src=previewUrl;img.alt=f.name;p.append(img);}else if(mime==='application/pdf'){app.classList.add('pdf-document');document.body.classList.add('pdf-view');showPdf(f,p);}else if(mime==='text/plain'){const pre=document.createElement('pre');pre.textContent=new TextDecoder().decode(unb64(f.data)).slice(0,1000000);p.append(pre);}else{p.innerHTML='<div class="empty">'+icon('file')+'<p>Vorschau für dieses Format nicht verfügbar.</p><small>Die Originaldatei bleibt unverändert erhalten.</small></div>';}}
 function openDialog(html){mc.innerHTML=html;modal.showModal();}
 function ask(title,body,ok='Bestätigen',inputHtml=''){return new Promise(resolve=>{confirmResolve=resolve;openDialog('<h2>'+esc(title)+'</h2><p>'+esc(body)+'</p>'+inputHtml+'<div class="actions"><button data-confirm="no" class="ghost">Abbrechen</button><button data-confirm="yes" class="primary">'+esc(ok)+'</button></div><p class="error" id="dialog-error"></p>');});}
 modal.addEventListener('click',e=>{const b=e.target.closest('[data-confirm]');if(!b)return;const val=b.dataset.confirm==='yes'?($('#dialog-input')?$('#dialog-input').value:true):null;const r=confirmResolve;confirmResolve=null;closeModal();r?.(val);});
