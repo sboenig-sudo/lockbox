@@ -8,7 +8,7 @@ header{flex-wrap:wrap}
 .overview-nav button{min-width:min(260px,100%);min-height:48px}
 .doc-preview.pdf-preview{display:block;min-height:0;max-height:none;overflow:hidden;overscroll-behavior:contain;background:#15171a}
 /* Keep the document itself as large as the viewport permits. */
-.pdf-document{padding-top:8px;overflow-anchor:none}
+.pdf-document{width:100%;max-width:none;padding-top:8px;padding-left:max(12px,env(safe-area-inset-left));padding-right:max(12px,env(safe-area-inset-right));overflow-anchor:none}
 .pdf-view{overflow-anchor:none}
 .pdf-heading{display:flex;align-items:center;gap:12px;margin-bottom:6px;min-width:0}
 .pdf-back{flex:none;padding:6px 12px;min-height:44px}
@@ -19,7 +19,7 @@ header{flex-wrap:wrap}
 .pdf-toolbar{display:flex;align-items:center;justify-content:center;gap:6px;padding:4px;border-bottom:1px solid var(--line);background:var(--surface)}
 .pdf-pagination{display:flex;align-items:center;gap:12px;min-width:0;font-size:13px;font-variant-numeric:tabular-nums}
 .pdf-pagination button{min-width:44px;min-height:44px;padding:5px 8px;font-size:22px;line-height:1}
-.pdf-stage{height:40dvh;display:flex;align-items:center;justify-content:center;overflow:hidden;background:#15171a}
+.pdf-stage{height:40dvh;display:flex;align-items:flex-start;justify-content:center;overflow:hidden;background:#15171a}
 .pdf-stage[aria-busy="true"]:empty::before{content:"Seite wird geladen …";display:block;width:100%;text-align:center;color:var(--muted);padding:12px}
 .pdf-page{display:block;flex:none;margin:0 auto;background:white;max-width:100%;max-height:100%;object-fit:contain}
 @media(min-width:1000px){
@@ -55,7 +55,7 @@ header{flex-wrap:wrap}
   .file-bar{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
   .file-bar .search-toggle{grid-column:1/-1;margin-right:0}
   .file-bar button{min-width:0;white-space:normal;padding:10px 6px;font-size:14px}
-  .pdf-document{padding-top:10px;padding-left:8px;padding-right:8px}
+  .pdf-document{padding-top:10px;padding-left:max(6px,env(safe-area-inset-left));padding-right:max(6px,env(safe-area-inset-right))}
   .pdf-heading{gap:8px;margin:0 4px 6px}
   .pdf-back{width:44px;padding:0;font-size:25px}
   .pdf-back span{display:none}

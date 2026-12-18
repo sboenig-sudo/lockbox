@@ -92,9 +92,9 @@ function renderFiles(){
 }
 function actualMime(f){const data=unb64(f.data.slice(0,Math.min(f.data.length,64)));const head=String.fromCharCode(...data);if(head.startsWith('%PDF-'))return'application/pdf';if(data[0]===137&&head.slice(1,4)==='PNG')return'image/png';if(data[0]===255&&data[1]===216&&data[2]===255)return'image/jpeg';if(head.startsWith('GIF87a')||head.startsWith('GIF89a'))return'image/gif';if(head.startsWith('RIFF')&&head.slice(8,12)==='WEBP')return'image/webp';if(/\.(txt|csv)$/i.test(f.name))return'text/plain';return'application/octet-stream';}
 function blobFor(f){return new Blob([unb64(f.data)],{type:actualMime(f)});}
-// Fit the page using both available dimensions, preserving the original proportions.
-function pdfPageSize(base,width,height,dpr=1){
-  const scale=Math.min(width/base.width,height/base.height);
+// Fit the complete page to the available width without altering its proportions.
+function pdfPageSize(base,width,dpr=1){
+  const scale=width/base.width;
   const cssWidth=Math.max(1,Math.floor(base.width*scale));
   const cssHeight=Math.max(1,Math.floor(base.height*scale));
   const ratio=Math.min(Math.max(1,dpr),2,Math.sqrt(10000000/(cssWidth*cssHeight)));
@@ -133,18 +133,11 @@ function showPdf(file,container){
       if(doc.numPages>500)throw Error('Das Dokument hat zu viele Seiten für die integrierte Vorschau.');
       container.innerHTML='<div class="pdf-toolbar" id="pdf-toolbar"'+(doc.numPages===1?' hidden':'')+'><div class="pdf-pagination"><button type="button" class="ghost" id="pdf-prev" aria-label="Vorherige Seite">‹</button><span id="pdf-count" aria-live="polite"></span><button type="button" class="ghost" id="pdf-next" aria-label="Nächste Seite">›</button></div></div><div class="pdf-stage" aria-busy="true"></div>';
       const stage=container.querySelector('.pdf-stage'),prev=container.querySelector('#pdf-prev'),next=container.querySelector('#pdf-next'),count=container.querySelector('#pdf-count');
-      let number=1,lastLayout='';
+      let number=1,lastLayout='',scrollToTop=true;
       function controls(){
         prev.hidden=next.hidden=doc.numPages===1;
         prev.disabled=number===1;next.disabled=number===doc.numPages;
         count.textContent='Seite '+number+' / '+doc.numPages;
-      }
-      function sizeStage(){
-        const viewportHeight=Math.min(window.innerHeight,window.visualViewport?.height||window.innerHeight);
-        // Measure the position at the top of the document, not the current scroll offset.
-        const top=stage.getBoundingClientRect().top+window.scrollY;
-        const height=Math.max(24,Math.floor(viewportHeight-top-8));
-        return {width:stage.clientWidth,height};
       }
       function fail(error){
         if(owner.disposed)return;
@@ -153,9 +146,9 @@ function showPdf(file,container){
       }
       async function draw(){
         if(owner.disposed)return;
-        const {width,height}=sizeStage();
-        if(width<1||height<1)return;
-        const layout=[number,width,height,window.devicePixelRatio||1].join(':');
+        const width=stage.clientWidth;
+        if(width<1)return;
+        const layout=[number,width,window.devicePixelRatio||1].join(':');
         if(lastLayout===layout)return;
         lastLayout=layout;
         const request=++owner.generation,pageNumber=number;
@@ -165,7 +158,7 @@ function showPdf(file,container){
         try{
           const page=await doc.getPage(pageNumber);
           if(owner.disposed||request!==owner.generation)return;
-          const size=pdfPageSize(page.getViewport({scale:1}),width,height,window.devicePixelRatio||1);
+          const size=pdfPageSize(page.getViewport({scale:1}),width,window.devicePixelRatio||1);
           const viewport=page.getViewport({scale:size.renderScale});
           canvas=document.createElement('canvas');
           canvas.className='pdf-page';
@@ -180,6 +173,7 @@ function showPdf(file,container){
           if(owner.canvas){owner.canvas.width=0;owner.canvas.height=0;}
           owner.canvas=canvas;stage.style.height=size.cssHeight+'px';stage.replaceChildren(canvas);
           stage.removeAttribute('aria-busy');
+          if(scrollToTop){scrollToTop=false;window.scrollTo(0,0);}
         }catch(error){
           if(!owner.disposed&&request===owner.generation&&error?.name!=='RenderingCancelledException')fail(error);
         }finally{
@@ -196,7 +190,7 @@ function showPdf(file,container){
         if(owner.disposed||pageNumber<1||pageNumber>doc.numPages||pageNumber===number)return;
         owner.generation++;owner.renderTask?.cancel();
         if(owner.canvas){owner.canvas.width=0;owner.canvas.height=0;owner.canvas=null;}
-        stage.replaceChildren();stage.scrollTop=0;number=pageNumber;lastLayout='';controls();schedule();
+        stage.replaceChildren();number=pageNumber;lastLayout='';scrollToTop=true;controls();schedule();
       }
       prev.onclick=()=>changePage(number-1);next.onclick=()=>changePage(number+1);
       controls();
