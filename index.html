@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#202327">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src 'none'; frame-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'; manifest-src 'self'; worker-src 'self'">
+<title>LOCKBOX</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header><button class="brand" id="home" aria-label="Startseite"><img src="icon-192.png" alt=""><span>LOCK<b>BOX</b></span></button><div class="head-actions"><button class="icon-btn" id="settings" title="Einstellungen" aria-label="Einstellungen" hidden>⚙</button><button class="icon-btn" id="lock" title="Sperren" aria-label="Sperren" hidden>🔒</button></div></header>
+<main id="app" aria-live="polite"></main>
+<footer><span class="statusdot"></span> Lokal · Verschlüsselt <span class="footright">Testversion 0.1 · Nur Testdaten</span></footer>
+<dialog id="modal"><div id="modal-content"></div></dialog>
+<div id="toast" role="status" hidden></div>
+<div id="print-area"></div>
+<noscript>LOCKBOX benötigt JavaScript für die lokale Verschlüsselung.</noscript>
+</body></html>
