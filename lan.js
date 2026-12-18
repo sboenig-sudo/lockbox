@@ -115,7 +115,7 @@ const LockboxLAN = (() => {
     async transfer(){
       const payload=await this.cb.payload();
       const bytes=typeof payload==='string'?encoder.encode(payload):payload;
-      if(!(bytes instanceof Uint8Array)||!bytes.length||bytes.length>LIMIT)throw Error('WLAN-Testlimit: 32 MB verschlüsselte Daten. Bitte Sicherungsdatei verwenden.');
+      if(!(bytes instanceof Uint8Array)||!bytes.length||bytes.length>LIMIT)throw Error('WLAN-Transferlimit: 32 MB verschlüsselte Daten. Bitte Sicherungsdatei verwenden.');
       this.sendControl('start',{length:bytes.length});
       try{
         for(let i=0;i<bytes.length;i+=CHUNK){

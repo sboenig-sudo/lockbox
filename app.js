@@ -4,7 +4,7 @@ const SCOPES=['privat','versammlung'], LABEL={privat:'PRIVAT',versammlung:'VERSA
 const DEFAULTS={privat:['Kontakte','Notfallkontakte','Briefe','Formulare','Versicherungen','Verträge','Dokumente'],versammlung:['Kontaktlisten','Notfallkontakte','Gruppenlisten','Briefe','Formulare','Dokumente']};
 const MAX_FILE=15*1024*1024,MAX_TOTAL=60*1024*1024,MAX_BACKUP=90*1024*1024,ITER=600000,IDLE=5*60*1000;
 const enc=new TextEncoder(),dec=new TextDecoder('utf-8',{fatal:true});
-let db, session=null, scope=null, folder=null, view='home', search='', selected=null, previewUrl=null, busy=false, activity=Date.now(), toastTimer, epoch=0, confirmResolve=null;
+let db, session=null, scope=null, folder=null, view='home', search='', searchOpen=false, selected=null, previewUrl=null, busy=false, activity=Date.now(), toastTimer, epoch=0, confirmResolve=null;
 let credentialKey=null, pdfPreview=null, lanController=null;
 let stored=false;const fsize=n=>n<1024?n+' B':n<1024*1024?(n/1024).toFixed(0)+' KB':(n/1024/1024).toFixed(1)+' MB';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -40,27 +40,82 @@ async function save(which,next){if(!session)throw Error('Bitte erneut anmelden.'
 const st=()=>session[scope].state;
 function clearPreview(){if(pdfPreview){pdfPreview.dispose();pdfPreview=null;}if(previewUrl)URL.revokeObjectURL(previewUrl);previewUrl=null;$('#print-area').replaceChildren();}
 function closeModal(){if(lanController)stopLan();if(modal.open)modal.close();mc.replaceChildren();}
-function lock(){epoch++;clearPreview();stopLan();closeModal();credentialKey=null;session=null;scope=null;folder=null;selected=null;search='';view='login';app.classList.remove('locked-cover');render();notify('LOCKBOX gesperrt.');}
-function enter(which){clearPreview();scope=which;folder=null;search='';selected=null;view='files';render();}
-function home(){if(!session)return;clearPreview();scope=null;folder=null;search='';selected=null;view='home';render();}
-function goFolder(id){folder=id||null;search='';selected=null;clearPreview();view='files';render();}
-function topButtons(){const show=!!session;$('#settings').hidden=!show;$('#lock').hidden=!show;$('#overview-nav').hidden=!(show&&scope&&(view==='doc'||(view==='files'&&(folder||search))));}
-function render(){topButtons();clearPreview();if(!session){renderLogin();return;}if(view==='home'){app.innerHTML='<section class="hero"><img src="icon-192.png" alt=""><h1>LOCK<span class="accent">BOX</span></h1><p>Persönlich. Sicher. Lokal.</p></section><div class="scope-grid">'+SCOPES.map(k=>'<button class="scope-tile" data-act="enter" data-id="'+k+'">'+icon(k==='privat'?'home':'users')+'<span>'+LABEL[k]+'</span><small>'+session[k].state.files.length+' Dateien</small></button>').join('')+'</div><div class="actions centered">'+btn('backup','Datensicherung','backup')+btn('sync','Datenabgleich','sync')+'</div>';return;}if(view==='files')return renderFiles();if(view==='doc')return renderDoc();if(view==='settings')return renderSettings();}
-function renderLogin(){app.innerHTML='<section class="center panel"><img src="icon-192.png" class="logo-large" alt=""><h1>'+(stored?'Anmelden':'LOCKBOX einrichten')+'</h1><p class="subtitle">'+(stored?'Deine geschützte Dokumentenablage':'Ein Passwort für beide getrennten Bereiche.')+'</p><form id="loginform"><label for="pw">Passwort</label><input id="pw" type="password" autocomplete="'+(stored?'current-password':'new-password')+'" required '+(!stored?'minlength="12"':'')+'>'+(!stored?'<label for="pw2">Passwort wiederholen</label><input id="pw2" type="password" minlength="12" autocomplete="new-password" required><p class="hint">Mindestens 12 Zeichen, möglichst eine lange einzigartige Passphrase. Ohne Passwort ist keine Wiederherstellung möglich.</p>':'')+'<button class="primary wide" type="submit">'+(stored?'Anmelden':'Tresore erstellen')+'</button><p class="error" id="login-error"></p></form><small>Testversion: keine echten privaten oder Versammlungsdaten verwenden.</small></section>';$('#loginform').addEventListener('submit',login);}
+function lock(){epoch++;clearPreview();stopLan();closeModal();credentialKey=null;session=null;scope=null;folder=null;selected=null;search='';searchOpen=false;view='login';app.classList.remove('locked-cover');render();notify('LOCKBOX gesperrt.');}
+function enter(which){clearPreview();scope=which;folder=null;search='';searchOpen=false;selected=null;view='files';render();window.scrollTo(0,0);}
+function home(){if(!session)return;clearPreview();scope=null;folder=null;search='';searchOpen=false;selected=null;view='home';render();window.scrollTo(0,0);}
+function goFolder(id){folder=id||null;search='';searchOpen=false;selected=null;clearPreview();view='files';render();window.scrollTo(0,0);}
+function topButtons(){const show=!!session;$('#settings').hidden=!show;$('#lock').hidden=!show;$('#switch-scope').hidden=!(show&&scope);$('#overview-nav').hidden=!(show&&scope&&(view==='doc'||(view==='files'&&(folder||searchOpen))));}
+function render(){topButtons();clearPreview();app.classList.remove('pdf-document');if(!session){renderLogin();return;}if(view==='home'){app.innerHTML='<section class="hero"><img src="icon-192.png" alt=""><h1>LOCK<span class="accent">BOX</span></h1><p>Persönlich. Sicher. Lokal.</p></section><div class="scope-grid">'+SCOPES.map(k=>'<button class="scope-tile" data-act="enter" data-id="'+k+'">'+icon(k==='privat'?'home':'users')+'<span>'+LABEL[k]+'</span><small>'+session[k].state.files.length+' Dateien</small></button>').join('')+'</div><div class="actions centered">'+btn('backup','Datensicherung','backup')+btn('sync','Datenabgleich','sync')+'</div>';return;}if(view==='files')return renderFiles();if(view==='doc')return renderDoc();if(view==='settings')return renderSettings();}
+function renderLogin(){app.innerHTML='<section class="center panel"><img src="icon-192.png" class="logo-large" alt=""><h1>'+(stored?'Anmelden':'LOCKBOX einrichten')+'</h1><p class="subtitle">'+(stored?'Deine geschützte Dokumentenablage':'Ein Passwort für beide getrennten Bereiche.')+'</p><form id="loginform"><label for="pw">Passwort</label><input id="pw" type="password" autocomplete="'+(stored?'current-password':'new-password')+'" required '+(!stored?'minlength="12"':'')+'>'+(!stored?'<label for="pw2">Passwort wiederholen</label><input id="pw2" type="password" minlength="12" autocomplete="new-password" required><p class="hint">Mindestens 12 Zeichen, möglichst eine lange einzigartige Passphrase. Ohne Passwort ist keine Wiederherstellung möglich.</p>':'')+'<button class="primary wide" type="submit">'+(stored?'Anmelden':'Tresore erstellen')+'</button><p class="error" id="login-error"></p></form></section>';$('#loginform').addEventListener('submit',login);}
 async function login(ev){ev.preventDefault();if(busy)return;const pw=$('#pw').value,field=$('#login-error');if(!stored&&(pw.length<12||pw!==$('#pw2').value)){field.textContent='Die Passwörter stimmen nicht überein oder sind zu kurz.';return;}busy=true;const button=ev.target.querySelector('button');button.disabled=true;field.textContent='Tresore werden '+(stored?'entschlüsselt …':'verschlüsselt …');const gen=epoch;try{const existing=await readAll(),out={},updates={},base=await passwordKey(pw);if(!!existing.privat!==!!existing.versammlung)throw Error('Ein Tresor fehlt. Bitte nicht neu einrichten; Sicherung prüfen.');for(const k of SCOPES){let e=existing[k];const salt=e?e.salt:b64(random(16));const key=await deriveVaultKey(base,salt);const state=e?await openEnvelope(e,key,k):initial(k);if(!e){e=await seal(k,state,key,salt);updates[k]=e;}out[k]={key,e,state};}if(Object.keys(updates).length)await persist(updates,{privat:null,versammlung:null});stored=true;if(gen!==epoch)return;session=out;credentialKey=base;activity=time();view='home';scope=null;folder=null;render();navigator.storage?.persist?.().catch(()=>{});}catch(e){field.textContent=e.message;}finally{busy=false;button.disabled=false;}}
 function folderPath(id,s=st()){const result=[];let cursor=id;while(cursor){const f=s.folders.find(x=>x.id===cursor);if(!f)break;result.unshift(f);cursor=f.parent;}return result;}
-function renderFiles(){const s=st(),path=folderPath(folder),q=search.toLocaleLowerCase('de');const folders=s.folders.filter(f=>f.parent===folder),files=s.files.filter(f=>q?f.name.toLocaleLowerCase('de').includes(q):f.folder===folder).sort((a,b)=>a.name.localeCompare(b.name,'de'));app.innerHTML='<div class="titlebar"><h1>'+LABEL[scope]+'</h1>'+btn('home','Bereich wechseln','','ghost')+'</div><div class="crumbs"><button data-act="folder">Ablage</button>'+path.map(f=>' / <button data-act="folder" data-id="'+esc(f.id)+'">'+esc(f.name)+'</button>').join('')+'</div><div class="bar"><input id="search" type="search" placeholder="Dokumente suchen …" aria-label="Dokumente suchen" value="'+esc(search)+'">'+btn('newfolder','Neuer Ordner','','ghost')+btn('import','Dateien importieren','','primary')+'</div>'+(folder&&!q?'<div class="actions folder-actions">'+btn('renamefolder','Ordner umbenennen','','ghost')+btn('deletefolder','Ordner löschen','','ghost danger')+'</div>':'')+'<div id="results"></div><input id="pick" type="file" multiple hidden accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.txt,.csv,.png,.jpg,.jpeg,.gif,.webp,.heic,.heif">';const results=$('#results');function draw(){const query=search.toLocaleLowerCase('de');const fs=st().files.filter(f=>query?f.name.toLocaleLowerCase('de').includes(query):f.folder===folder).sort((a,b)=>a.name.localeCompare(b.name,'de'));results.innerHTML=(!query&&folders.length?'<div class="folders">'+folders.sort((a,b)=>a.name.localeCompare(b.name,'de')).map(f=>'<button class="folder-tile" data-act="folder" data-id="'+esc(f.id)+'">'+icon('folder')+'<span>'+esc(f.name)+'</span><span class="count">'+s.files.filter(x=>x.folder===f.id).length+' Dateien</span></button>').join('')+'</div>':'')+'<h2>'+(query?'Suchergebnisse':'Dateien')+'</h2>'+(fs.length?'<div class="list">'+fs.map(f=>'<button class="file-row" data-act="doc" data-id="'+esc(f.id)+'">'+icon('file')+'<span class="details"><strong>'+esc(f.name)+'</strong><small>'+esc(fsize(f.size))+' · '+esc(query?folderPath(f.folder).map(x=>x.name).join(' / ')||'Ablage':fmt(f.created))+'</small></span><span>›</span></button>').join('')+'</div>':'<div class="empty">'+(query?'Keine passenden Dateien.':'Noch keine Dateien in diesem Ordner.')+'</div>');}draw();$('#search').addEventListener('input',e=>{search=e.target.value;topButtons();draw();});$('#pick').addEventListener('change',e=>importFiles([...e.target.files]));}
+// A file stays in the same chronological position when it is renamed or moved.
+function newestFirst(a,b){
+  return b.created-a.created || a.name.localeCompare(b.name,'de') || a.id.localeCompare(b.id);
+}
+function renderFiles(){
+  const s=st(), path=folderPath(folder);
+  const folders=s.folders.filter(f=>f.parent===folder).sort((a,b)=>a.name.localeCompare(b.name,'de'));
+  app.innerHTML='<div class="titlebar"><h1>'+LABEL[scope]+'</h1></div>'+
+    '<div class="crumbs"><button data-act="folder">Ablage</button>'+path.map(f=>' / <button data-act="folder" data-id="'+esc(f.id)+'">'+esc(f.name)+'</button>').join('')+'</div>'+
+    '<div class="bar file-bar"><button type="button" class="ghost search-toggle" id="search-toggle" aria-controls="search-panel" aria-expanded="'+searchOpen+'"><svg class="svg-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span>Dokumente suchen</span></button>'+
+    btn('newfolder','Neuer Ordner','','ghost')+btn('import','Dateien importieren','','primary')+'</div>'+
+    '<div class="search-panel" id="search-panel"'+(searchOpen?'':' hidden')+'><input id="search" type="search" placeholder="Dokumente suchen …" aria-label="Dokumente suchen" value="'+esc(search)+'" autocomplete="off"><button type="button" class="ghost" id="search-close">Schließen</button></div>'+
+    (folder?'<div class="actions folder-actions" id="folder-controls">'+btn('renamefolder','Ordner umbenennen','','ghost')+btn('deletefolder','Ordner löschen','','ghost danger')+'</div>':'')+
+    '<div id="results"></div><input id="pick" type="file" multiple hidden accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.txt,.csv,.png,.jpg,.jpeg,.gif,.webp,.heic,.heif">';
+  const results=$('#results'), field=$('#search'), toggle=$('#search-toggle'), panel=$('#search-panel');
+  function draw(){
+    const query=search.trim().toLocaleLowerCase('de');
+    const fs=st().files.filter(f=>query?f.name.toLocaleLowerCase('de').includes(query):f.folder===folder).sort(newestFirst);
+    const controls=$('#folder-controls');if(controls)controls.hidden=!!query;
+    results.innerHTML=(!query&&folders.length?'<div class="folders">'+folders.map(f=>{
+      const count=s.files.filter(x=>x.folder===f.id).length;
+      return '<button class="folder-tile" data-act="folder" data-id="'+esc(f.id)+'">'+icon('folder')+'<span>'+esc(f.name)+'</span><span class="count">'+count+(count===1?' Datei':' Dateien')+'</span></button>';
+    }).join('')+'</div>':'')+'<h2>'+(query?'Suchergebnisse':'Dateien')+'</h2>'+
+    (fs.length?'<div class="list">'+fs.map(f=>{
+      const detail=fsize(f.size)+' · '+fmt(f.created)+(query?' · '+(folderPath(f.folder).map(x=>x.name).join(' / ')||'Ablage'):'');
+      return '<button class="file-row" data-act="doc" data-id="'+esc(f.id)+'">'+icon('file')+'<span class="details"><strong>'+esc(f.name)+'</strong><small>'+esc(detail)+'</small></span><span>›</span></button>';
+    }).join('')+'</div>':'<div class="empty">'+(query?'Keine passenden Dateien.':'Noch keine Dateien in diesem Ordner.')+'</div>');
+  }
+  function showSearch(open){
+    searchOpen=open;panel.hidden=!open;toggle.setAttribute('aria-expanded',String(open));
+    if(open){field.focus();}
+    else{search='';field.value='';draw();toggle.focus();}
+    topButtons();
+  }
+  toggle.onclick=()=>showSearch(!searchOpen);
+  $('#search-close').onclick=()=>showSearch(false);
+  field.addEventListener('input',e=>{search=e.target.value;draw();});
+  field.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();showSearch(false);}});
+  $('#pick').addEventListener('change',e=>importFiles([...e.target.files]));
+  draw();
+}
 function actualMime(f){const data=unb64(f.data.slice(0,Math.min(f.data.length,64)));const head=String.fromCharCode(...data);if(head.startsWith('%PDF-'))return'application/pdf';if(data[0]===137&&head.slice(1,4)==='PNG')return'image/png';if(data[0]===255&&data[1]===216&&data[2]===255)return'image/jpeg';if(head.startsWith('GIF87a')||head.startsWith('GIF89a'))return'image/gif';if(head.startsWith('RIFF')&&head.slice(8,12)==='WEBP')return'image/webp';if(/\.(txt|csv)$/i.test(f.name))return'text/plain';return'application/octet-stream';}
 function blobFor(f){return new Blob([unb64(f.data)],{type:actualMime(f)});}
+// Fit the page using both available dimensions, preserving the original proportions.
+function pdfPageSize(base,width,height,fit,dpr=1){
+  const scale=Math.min(width/base.width,fit?height/base.height:Infinity);
+  const cssWidth=Math.max(1,Math.floor(base.width*scale));
+  const cssHeight=Math.max(1,Math.floor(base.height*scale));
+  const ratio=Math.min(Math.max(1,dpr),2,Math.sqrt(10000000/(cssWidth*cssHeight)));
+  return {cssWidth,cssHeight,renderScale:scale*ratio};
+}
 function showPdf(file,container){
   container.classList.add('pdf-preview');
   container.innerHTML='<p class="progress">PDF wird geöffnet …</p>';
-  const owner={disposed:false,task:null,observer:null,resize:null,paint:new Map(),visible:new Set(),
+  const owner={
+    disposed:false,loadingTask:null,renderTask:null,resize:null,frame:0,generation:0,canvas:null,resizeHandler:null,
     dispose(){
-      this.disposed=true;this.observer?.disconnect();this.resize?.disconnect();
-      for(const task of this.paint.values())task.cancel();
-      this.paint.clear();
-      if(this.task)Promise.resolve(this.task.destroy()).catch(()=>{});
+      this.disposed=true;this.generation++;
+      cancelAnimationFrame(this.frame);
+      this.resize?.disconnect();
+      if(this.resizeHandler){
+        window.removeEventListener('resize',this.resizeHandler);
+        window.visualViewport?.removeEventListener('resize',this.resizeHandler);
+      }
+      this.renderTask?.cancel();
+      if(this.canvas){this.canvas.width=0;this.canvas.height=0;}
+      if(this.loadingTask)Promise.resolve(this.loadingTask.destroy()).catch(()=>{});
       container.replaceChildren();
     }
   };
@@ -70,73 +125,105 @@ function showPdf(file,container){
       const pdfjs=await import('./pdf.js');
       if(owner.disposed)return;
       pdfjs.GlobalWorkerOptions.workerSrc=new URL('./pdf.worker.js',location.href).href;
-      owner.task=pdfjs.getDocument({data:unb64(file.data),isEvalSupported:false,useWasm:false,
+      owner.loadingTask=pdfjs.getDocument({data:unb64(file.data),isEvalSupported:false,useWasm:false,
         useWorkerFetch:false,useSystemFonts:true,isOffscreenCanvasSupported:false,
         enableXfa:false,disableFontFace:false});
-      const doc=await owner.task.promise;
+      const doc=await owner.loadingTask.promise;
       if(owner.disposed)return;
-      const pages=document.createElement('div');pages.className='pdf-pages';
-      container.replaceChildren(pages);
       if(doc.numPages>500)throw Error('Das Dokument hat zu viele Seiten für die integrierte Vorschau.');
-      const canvases=[];
-      let lastWidth=container.clientWidth;
-      const paint=async(canvas)=>{
-        if(owner.disposed||!owner.visible.has(canvas)||owner.paint.has(canvas)||canvas.dataset.rendered==='yes')return;
-        const page=await doc.getPage(Number(canvas.dataset.page));
-        if(owner.disposed||!owner.visible.has(canvas)||owner.paint.has(canvas))return;
-        const base=page.getViewport({scale:1}),width=Math.max(1,pages.clientWidth);
-        const ratio=Math.min(devicePixelRatio||1,2,Math.sqrt(10000000/(width*width*base.height/base.width)));
-        const viewport=page.getViewport({scale:width/base.width*ratio});
-        canvas.width=Math.max(1,Math.floor(viewport.width));canvas.height=Math.max(1,Math.floor(viewport.height));
-        const task=page.render({canvasContext:canvas.getContext('2d',{alpha:false}),canvas,viewport,annotationMode:pdfjs.AnnotationMode.ENABLE});
-        owner.paint.set(canvas,task);
-        try{await task.promise;if(!owner.disposed)canvas.dataset.rendered='yes';}
-        catch(e){if(!owner.disposed&&e?.name!=='RenderingCancelledException')throw e;}
-        finally{owner.paint.delete(canvas);}
-      };
-      const failure=e=>{if(owner.disposed)return;container.innerHTML='<div class="empty"><p>PDF-Vorschau nicht verfügbar.</p><small>'+esc(e?.message||'Datei konnte nicht dargestellt werden.')+'</small></div>';owner.observer?.disconnect();owner.resize?.disconnect();for(const task of owner.paint.values())task.cancel();};
-      const release=canvas=>{
-        const task=owner.paint.get(canvas);
-        if(task){task.cancel();task.promise.catch(()=>{}).then(()=>{if(!owner.disposed&&!owner.visible.has(canvas)){canvas.width=Number(canvas.dataset.baseWidth);canvas.height=Number(canvas.dataset.baseHeight);delete canvas.dataset.rendered;}else if(!owner.disposed){delete canvas.dataset.rendered;paint(canvas).catch(failure);}});return;}
-        if(canvas.dataset.rendered==='yes'){canvas.width=Number(canvas.dataset.baseWidth);canvas.height=Number(canvas.dataset.baseHeight);delete canvas.dataset.rendered;}
-      };
-      owner.observer=new IntersectionObserver(entries=>{
-        for(const entry of entries){
-          const canvas=entry.target;
-          if(entry.isIntersecting){owner.visible.add(canvas);paint(canvas).catch(failure);}
-          else{owner.visible.delete(canvas);release(canvas);}
-        }
-      },{root:container,rootMargin:'500px 0px'});
-      owner.resize=new ResizeObserver(()=>{
-        const width=container.clientWidth;if(!width||Math.abs(width-lastWidth)<3)return;lastWidth=width;
-        for(const canvas of owner.visible){
-          const task=owner.paint.get(canvas);
-          if(task){task.cancel();task.promise.catch(()=>{}).then(()=>{if(!owner.disposed){delete canvas.dataset.rendered;paint(canvas).catch(failure);}});}
-          else{delete canvas.dataset.rendered;paint(canvas).catch(failure);}
-        }
-      });
-      owner.resize.observe(container);
-      for(let number=1;number<=doc.numPages;number++){
-        const page=await doc.getPage(number);if(owner.disposed)return;
-        const size=page.getViewport({scale:1}),canvas=document.createElement('canvas');
-        canvas.className='pdf-page';canvas.dataset.page=String(number);
-        canvas.dataset.baseWidth='100';
-        canvas.dataset.baseHeight=String(Math.max(1,Math.round(size.height/size.width*100)));
-        canvas.width=Number(canvas.dataset.baseWidth);canvas.height=Number(canvas.dataset.baseHeight);
-        canvas.setAttribute('aria-label','Seite '+number+' von '+doc.numPages);
-        pages.append(canvas);canvases.push(canvas);owner.observer.observe(canvas);
+      container.innerHTML='<div class="pdf-toolbar"><div class="pdf-pagination"><button type="button" class="ghost" id="pdf-prev" aria-label="Vorherige Seite">‹</button><span id="pdf-count" aria-live="polite"></span><button type="button" class="ghost" id="pdf-next" aria-label="Nächste Seite">›</button></div><button type="button" class="ghost" id="pdf-mode" aria-pressed="false">Seitenbreite</button></div><div class="pdf-stage" aria-busy="true"></div>';
+      const stage=container.querySelector('.pdf-stage'),prev=container.querySelector('#pdf-prev'),next=container.querySelector('#pdf-next'),count=container.querySelector('#pdf-count'),mode=container.querySelector('#pdf-mode');
+      let number=1,fit=true,lastLayout='';
+      function controls(){
+        prev.hidden=next.hidden=doc.numPages===1;
+        prev.disabled=number===1;next.disabled=number===doc.numPages;
+        count.textContent='Seite '+number+' / '+doc.numPages;
+        mode.textContent=fit?'Seitenbreite':'Ganze Seite';
+        mode.setAttribute('aria-pressed',String(!fit));
+        stage.classList.toggle('width-mode',!fit);
       }
-    }catch(e){if(!owner.disposed)container.innerHTML='<div class="empty"><p>PDF-Vorschau nicht verfügbar.</p><small>Bitte die Datei im PDF-Programm öffnen. '+esc(e?.message||'')+'</small></div>';}
+      function sizeStage(){
+        const viewportHeight=Math.min(window.innerHeight,window.visualViewport?.height||window.innerHeight);
+        // Measure the position at the top of the document, not the current scroll offset.
+        const top=stage.getBoundingClientRect().top+window.scrollY;
+        const height=Math.max(48,Math.floor(viewportHeight-top-12));
+        if(stage.style.height!==height+'px')stage.style.height=height+'px';
+        return {width:stage.clientWidth,height:stage.clientHeight};
+      }
+      function fail(error){
+        if(owner.disposed)return;
+        owner.dispose();
+        container.innerHTML='<div class="empty"><p>PDF-Vorschau nicht verfügbar.</p><small>'+esc(error?.message||'Datei konnte nicht dargestellt werden.')+'</small></div>';
+      }
+      async function draw(){
+        if(owner.disposed)return;
+        const {width,height}=sizeStage();
+        if(width<1||height<1)return;
+        const layout=[number,fit,width,height,window.devicePixelRatio||1].join(':');
+        if(lastLayout===layout)return;
+        lastLayout=layout;
+        const request=++owner.generation,pageNumber=number,fitPage=fit;
+        owner.renderTask?.cancel();
+        stage.setAttribute('aria-busy','true');
+        let canvas=null,task=null;
+        try{
+          const page=await doc.getPage(pageNumber);
+          if(owner.disposed||request!==owner.generation)return;
+          const size=pdfPageSize(page.getViewport({scale:1}),width,height,fitPage,window.devicePixelRatio||1);
+          const viewport=page.getViewport({scale:size.renderScale});
+          canvas=document.createElement('canvas');
+          canvas.className='pdf-page';
+          canvas.width=Math.max(1,Math.floor(viewport.width));
+          canvas.height=Math.max(1,Math.floor(viewport.height));
+          canvas.style.width=size.cssWidth+'px';canvas.style.height=size.cssHeight+'px';
+          canvas.setAttribute('aria-label','Seite '+pageNumber+' von '+doc.numPages);
+          task=page.render({canvasContext:canvas.getContext('2d',{alpha:false}),canvas,viewport,annotationMode:pdfjs.AnnotationMode.ENABLE});
+          owner.renderTask=task;
+          await task.promise;
+          if(owner.disposed||request!==owner.generation)return;
+          if(owner.canvas){owner.canvas.width=0;owner.canvas.height=0;}
+          owner.canvas=canvas;stage.replaceChildren(canvas);
+          stage.removeAttribute('aria-busy');
+        }catch(error){
+          if(!owner.disposed&&request===owner.generation&&error?.name!=='RenderingCancelledException')fail(error);
+        }finally{
+          if(owner.renderTask===task)owner.renderTask=null;
+          if(canvas&&owner.canvas!==canvas){canvas.width=0;canvas.height=0;}
+        }
+      }
+      function schedule(){
+        if(owner.disposed)return;
+        cancelAnimationFrame(owner.frame);
+        owner.frame=requestAnimationFrame(()=>{draw().catch(fail);});
+      }
+      function changePage(pageNumber){
+        if(owner.disposed||pageNumber<1||pageNumber>doc.numPages||pageNumber===number)return;
+        owner.generation++;owner.renderTask?.cancel();
+        if(owner.canvas){owner.canvas.width=0;owner.canvas.height=0;owner.canvas=null;}
+        stage.replaceChildren();stage.scrollTop=0;number=pageNumber;lastLayout='';controls();schedule();
+      }
+      prev.onclick=()=>changePage(number-1);next.onclick=()=>changePage(number+1);
+      mode.onclick=()=>{fit=!fit;stage.scrollTop=0;controls();lastLayout='';schedule();};
+      controls();
+      owner.resizeHandler=schedule;
+      window.addEventListener('resize',schedule);
+      window.visualViewport?.addEventListener('resize',schedule);
+      owner.resize=new ResizeObserver(schedule);
+      owner.resize.observe(container);
+      schedule();
+    }catch(error){
+      if(!owner.disposed){owner.dispose();container.innerHTML='<div class="empty"><p>PDF-Vorschau nicht verfügbar.</p><small>Bitte die Datei im PDF-Programm öffnen. '+esc(error?.message||'')+'</small></div>';}
+    }
   })();
 }
 
-function renderDoc(){const f=st().files.find(x=>x.id===selected);if(!f){goFolder(folder);return;}app.innerHTML='<div class="titlebar"><button class="ghost" data-act="back">‹ Zurück</button><small>'+LABEL[scope]+'</small></div><h1 class="doc-title">'+esc(f.name)+'</h1><p class="muted">'+esc(fsize(f.size))+' · '+esc(fmt(f.created))+'</p><div class="doc-preview" id="preview"></div><div class="doc-actions">'+btn('email','E-Mail versenden','mail')+btn('print','Drucken','print')+btn('export','Datei exportieren','download')+(scope==='privat'?btn('share','Teilen / AirDrop','share'):'')+btn('move','Verschieben','move')+btn('rename','Umbenennen','rename')+btn('delete','Löschen','trash','danger')+'</div>';const p=$('#preview'),mime=actualMime(f);if(mime.startsWith('image/')){previewUrl=URL.createObjectURL(blobFor(f));const img=document.createElement('img');img.src=previewUrl;img.alt=f.name;p.append(img);}else if(mime==='application/pdf'){showPdf(f,p);}else if(mime==='text/plain'){const pre=document.createElement('pre');pre.textContent=new TextDecoder().decode(unb64(f.data)).slice(0,1000000);p.append(pre);}else{p.innerHTML='<div class="empty">'+icon('file')+'<p>Vorschau für dieses Format nicht verfügbar.</p><small>Die Originaldatei bleibt unverändert erhalten.</small></div>';}}
+function renderDoc(){const f=st().files.find(x=>x.id===selected);if(!f){goFolder(folder);return;}app.innerHTML='<div class="titlebar"><button class="ghost" data-act="back">‹ Zurück</button><small>'+LABEL[scope]+'</small></div><h1 class="doc-title">'+esc(f.name)+'</h1><p class="muted">'+esc(fsize(f.size))+' · '+esc(fmt(f.created))+'</p><div class="doc-preview" id="preview"></div><div class="doc-actions">'+btn('email','E-Mail versenden','mail')+btn('print','Drucken','print')+btn('export','Datei exportieren','download')+(scope==='privat'?btn('share','Teilen / AirDrop','share'):'')+btn('move','Verschieben','move')+btn('rename','Umbenennen','rename')+btn('delete','Löschen','trash','danger')+'</div>';const p=$('#preview'),mime=actualMime(f);if(mime.startsWith('image/')){previewUrl=URL.createObjectURL(blobFor(f));const img=document.createElement('img');img.src=previewUrl;img.alt=f.name;p.append(img);}else if(mime==='application/pdf'){app.classList.add('pdf-document');showPdf(f,p);}else if(mime==='text/plain'){const pre=document.createElement('pre');pre.textContent=new TextDecoder().decode(unb64(f.data)).slice(0,1000000);p.append(pre);}else{p.innerHTML='<div class="empty">'+icon('file')+'<p>Vorschau für dieses Format nicht verfügbar.</p><small>Die Originaldatei bleibt unverändert erhalten.</small></div>';}}
 function openDialog(html){mc.innerHTML=html;modal.showModal();}
 function ask(title,body,ok='Bestätigen',inputHtml=''){return new Promise(resolve=>{confirmResolve=resolve;openDialog('<h2>'+esc(title)+'</h2><p>'+esc(body)+'</p>'+inputHtml+'<div class="actions"><button data-confirm="no" class="ghost">Abbrechen</button><button data-confirm="yes" class="primary">'+esc(ok)+'</button></div><p class="error" id="dialog-error"></p>');});}
 modal.addEventListener('click',e=>{const b=e.target.closest('[data-confirm]');if(!b)return;const val=b.dataset.confirm==='yes'?($('#dialog-input')?$('#dialog-input').value:true):null;const r=confirmResolve;confirmResolve=null;closeModal();r?.(val);});
 modal.addEventListener('close',()=>{if(modal.open)return;stopLan();if(confirmResolve){const r=confirmResolve;confirmResolve=null;r(null);}mc.replaceChildren();});
 async function nameAsk(title,old=''){return ask(title,'Name eingeben.','Speichern','<input id="dialog-input" aria-label="Name" maxlength="180" value="'+esc(old)+'">');}
-async function importFiles(files){if(!files.length||busy||!session)return;busy=true;const which=scope,target=folder,ref=session;try{const allowed=/\.(pdf|docx?|xlsx?|pptx?|odt|ods|txt|csv|png|jpe?g|gif|webp|heic|heif)$/i;let sum=ref[which].state.files.reduce((a,f)=>a+f.size,0);for(const file of files){validName(file.name);if(!allowed.test(file.name))throw Error('Nicht unterstütztes Dateiformat: '+file.name);if(file.size>MAX_FILE||sum+file.size>MAX_TOTAL)throw Error('Testlimit: 15 MB je Datei und 60 MB je Bereich.');if(which==='versammlung'&&/(^|[^a-z0-9])s[\s_-]*21([^0-9]|$)/i.test(file.name))throw Error('S-21-Dateien bleiben außerhalb von LOCKBOX.');sum+=file.size;}const next=structuredClone(ref[which].state);for(const file of files){next.files.push({id:uid(),name:validName(file.name),folder:target,size:file.size,mime:String(file.type||'application/octet-stream').slice(0,100),data:b64(new Uint8Array(await file.arrayBuffer())),created:time(),updated:time()});}if(session!==ref)return;await save(which,next);if(session===ref){render();notify(files.length+' Datei(en) verschlüsselt gespeichert.');}}catch(e){err(e);}finally{busy=false;}}
+async function importFiles(files){if(!files.length||busy||!session)return;busy=true;const which=scope,target=folder,ref=session;try{const allowed=/\.(pdf|docx?|xlsx?|pptx?|odt|ods|txt|csv|png|jpe?g|gif|webp|heic|heif)$/i;let sum=ref[which].state.files.reduce((a,f)=>a+f.size,0);for(const file of files){validName(file.name);if(!allowed.test(file.name))throw Error('Nicht unterstütztes Dateiformat: '+file.name);if(file.size>MAX_FILE||sum+file.size>MAX_TOTAL)throw Error('Dateigröße überschreitet das Speicherlimit: 15 MB je Datei und 60 MB je Bereich.');if(which==='versammlung'&&/(^|[^a-z0-9])s[\s_-]*21([^0-9]|$)/i.test(file.name))throw Error('S-21-Dateien bleiben außerhalb von LOCKBOX.');sum+=file.size;}const next=structuredClone(ref[which].state);for(const file of files){next.files.push({id:uid(),name:validName(file.name),folder:target,size:file.size,mime:String(file.type||'application/octet-stream').slice(0,100),data:b64(new Uint8Array(await file.arrayBuffer())),created:time(),updated:time()});}if(session!==ref)return;await save(which,next);if(session===ref){render();notify(files.length+' Datei(en) verschlüsselt gespeichert.');}}catch(e){err(e);}finally{busy=false;}}
 function download(blob,name){const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;a.rel='noopener';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}
 function shareFile(f){const file=new File([blobFor(f)],f.name,{type:actualMime(f)});if(navigator.canShare?.({files:[file]})){navigator.share({files:[file],title:f.name}).catch(e=>{if(e.name!=='AbortError')err(e);});}else{notify('Dateifreigabe wird hier nicht unterstützt. Bitte Datei exportieren und manuell anhängen.');}}
 function printFile(f){const mime=actualMime(f);if(mime==='application/pdf'){// PDF printing depends on the system PDF viewer; offer its native interface.
@@ -210,7 +297,7 @@ function showLanDialog(){
     openDialog('<h2>WLAN-Verbindung</h2><p>Dieser Browser unterstützt keine direkte Geräteverbindung. Bitte den Datenabgleich per Sicherungsdatei verwenden.</p><div class="actions">'+btn('closemodal','Schließen','','ghost')+'</div>');
     return;
   }
-  openDialog('<h2>WLAN-Datenabgleich</h2><p class="pair-note">Beide Geräte müssen im selben WLAN sein. Nur Testdaten verwenden.</p><label for="lan-scope">Bereich</label><select id="lan-scope">'+SCOPES.map(k=>'<option value="'+k+'">'+LABEL[k]+'</option>').join('')+'</select><div class="pair-actions"><button id="lan-offer" class="primary">Verbindung erstellen</button><button id="lan-answer">Verbindung annehmen</button></div><div id="lan-pair"></div><div id="lan-verify" hidden><label>Sicherheitscode auf beiden Geräten vergleichen</label><div class="pair-code" id="lan-code"></div><button id="lan-confirm" class="primary wide" disabled>Code stimmt – Abgleich starten</button></div><p id="lan-status" class="wlan-progress" role="status"></p><div class="actions">'+btn('closemodal','Schließen','','ghost')+'</div>');
+  openDialog('<h2>WLAN-Datenabgleich</h2><p class="pair-note">Beide Geräte müssen im selben WLAN sein.</p><label for="lan-scope">Bereich</label><select id="lan-scope">'+SCOPES.map(k=>'<option value="'+k+'">'+LABEL[k]+'</option>').join('')+'</select><div class="pair-actions"><button id="lan-offer" class="primary">Verbindung erstellen</button><button id="lan-answer">Verbindung annehmen</button></div><div id="lan-pair"></div><div id="lan-verify" hidden><label>Sicherheitscode auf beiden Geräten vergleichen</label><div class="pair-code" id="lan-code"></div><button id="lan-confirm" class="primary wide" disabled>Code stimmt – Abgleich starten</button></div><p id="lan-status" class="wlan-progress" role="status"></p><div class="actions">'+btn('closemodal','Schließen','','ghost')+'</div>');
   const controller={peer:null,ref:session,base:credentialKey,active:true};
   lanController=controller;
   const alive=()=>lanController===controller&&session===controller.ref&&modal.open;
@@ -304,12 +391,12 @@ function showLanDialog(){
   };
 }
 
-async function handle(a,id){if(a==='closemodal'){closeModal();return;}if(!session)return;if(a==='enter'){if(SCOPES.includes(id))enter(id);return;}if(a==='home'){home();return;}if(a==='folder'){goFolder(id);return;}if(a==='overview'){if(scope)goFolder(null);return;}if(a==='doc'){selected=id;view='doc';render();return;}if(a==='back'){goFolder(folder);return;}if(a==='import'){$('#pick').click();return;}if(a==='backup'){backupDialog();return;}if(a==='sync'){backupDialog(true);return;}if(a==='file-sync'){closeModal();backupDialog(true,true);return;}if(a==='lan'){closeModal();showLanDialog();return;}if(a==='restore'||a==='mergepick'){pickBackup(a==='mergepick');return;}if(a==='backupone'){await backupOne(id);return;}if(a==='restoreconfirm'||a==='mergeconfirm'){await readBackup(a==='mergeconfirm');return;}if(!scope)return;
+async function handle(a,id){if(a==='closemodal'){closeModal();return;}if(!session)return;if(a==='enter'){if(SCOPES.includes(id))enter(id);return;}if(a==='home'){home();return;}if(a==='folder'){goFolder(id);return;}if(a==='overview'){if(scope)goFolder(null);return;}if(a==='doc'){selected=id;view='doc';render();window.scrollTo(0,0);return;}if(a==='back'){selected=null;view='files';render();window.scrollTo(0,0);return;}if(a==='import'){$('#pick').click();return;}if(a==='backup'){backupDialog();return;}if(a==='sync'){backupDialog(true);return;}if(a==='file-sync'){closeModal();backupDialog(true,true);return;}if(a==='lan'){closeModal();showLanDialog();return;}if(a==='restore'||a==='mergepick'){pickBackup(a==='mergepick');return;}if(a==='backupone'){await backupOne(id);return;}if(a==='restoreconfirm'||a==='mergeconfirm'){await readBackup(a==='mergeconfirm');return;}if(!scope)return;
 const which=scope,ref=session,f=st().files.find(x=>x.id===selected);if(a==='email'&&f){emailDoc(f);return;}if(a==='share'&&f&&which==='privat'){shareFile(f);return;}if(a==='export'&&f){exportDoc(f);return;}if(a==='plainexport'&&f){closeModal();download(blobFor(f),f.name);return;}if(a==='print'&&f){if(which==='versammlung'&&!await ask('Vertrauliche Unterlagen drucken','Nur an einem berechtigten Drucker ausgeben. Ausdrucke sofort entnehmen.','Drucken'))return;if(session===ref)printFile(f);return;}
 const next=structuredClone(st());if(a==='newfolder'){const name=await nameAsk('Neuer Ordner');if(name===null)return;next.folders.push({id:uid(),name:validName(name),parent:folder,updated:time()});}else if(a==='renamefolder'){const target=next.folders.find(x=>x.id===folder);if(!target)return;const name=await nameAsk('Ordner umbenennen',target.name);if(name===null)return;target.name=validName(name);target.updated=time();}else if(a==='deletefolder'){if(next.folders.some(x=>x.parent===folder)||next.files.some(x=>x.folder===folder))throw Error('Bitte zuerst alle Dateien und Unterordner verschieben oder löschen.');const target=next.folders.find(x=>x.id===folder);if(!target||!await ask('Ordner löschen','Der leere Ordner wird entfernt.','Löschen'))return;next.deleted.push(folder);next.folders=next.folders.filter(x=>x.id!==folder);folder=target.parent;}else if(a==='rename'&&f){const name=await nameAsk('Datei umbenennen',f.name);if(name===null)return;const target=next.files.find(x=>x.id===f.id);target.name=validName(name);if(which==='versammlung'&&/(^|[^a-z0-9])s[\s_-]*21([^0-9]|$)/i.test(target.name))throw Error('S-21-Dateien bleiben außerhalb von LOCKBOX.');target.updated=time();}else if(a==='move'&&f){const opts=['<option value="">Ablage</option>',...next.folders.map(x=>'<option value="'+esc(x.id)+'" '+(x.id===f.folder?'selected':'')+'>'+esc(folderPath(x.id,next).map(y=>y.name).join(' / '))+'</option>')].join('');const dest=await ask('Datei verschieben','Zielordner auswählen.','Verschieben','<select id="dialog-input" aria-label="Zielordner">'+opts+'</select>');if(dest===null)return;const target=next.files.find(x=>x.id===f.id);target.folder=dest||null;target.updated=time();folder=dest||null;}else if(a==='delete'&&f){if(!await ask('Datei löschen','Die Datei wird aus diesem Tresor gelöscht. Ältere externe Sicherungen können sie weiterhin enthalten.','Endgültig löschen'))return;next.deleted.push(f.id);next.files=next.files.filter(x=>x.id!==f.id);selected=null;view='files';}else{return;}
 if(session!==ref)return;await save(which,next);if(session===ref){render();notify('Änderung gespeichert.');}}
 document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]');if(!b)return;activity=time();if(b.dataset.act==='closemodal'){closeModal();return;}if(busy)return;busy=true;try{await handle(b.dataset.act,b.dataset.id||'');}catch(e){err(e);}finally{busy=false;}});
-$('#home').onclick=home;$('#lock').onclick=lock;$('#settings').onclick=()=>{if(session){view='settings';render();}};
+$('#home').onclick=home;$('#switch-scope').onclick=()=>{if(!busy)home();};$('#lock').onclick=lock;$('#settings').onclick=()=>{if(session){view='settings';render();}};
 for(const name of ['pointerdown','keydown','touchstart'])document.addEventListener(name,()=>{if(session&&time()-activity>=IDLE)lock();activity=time();},{passive:true});
 setInterval(()=>{if(session&&time()-activity>=IDLE)lock();},1000);
 document.addEventListener('visibilitychange',()=>{if(document.hidden){app.classList.add('locked-cover');}else{if(session&&time()-activity>=IDLE)lock();app.classList.remove('locked-cover');}});
