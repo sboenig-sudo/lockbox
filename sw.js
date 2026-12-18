@@ -1,6 +1,6 @@
 'use strict';
-const CACHE='lockbox-shell-0.1.0';
-const FILES=['./index.html','./style.css','./app.js','./manifest.webmanifest','./icon-192.png','./icon-512.png'];
+const CACHE='lockbox-shell-0.2.0';
+const FILES=['./index.html','./style.css','./app.js','./lan.js','./pdf.js','./pdf.worker.js','./manifest.webmanifest','./icon-192.png','./icon-512.png'];
 self.addEventListener('install',event=>{event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(FILES)));});
 // Do not forcibly activate an updated worker while the old app is in use.
 self.addEventListener('activate',event=>{event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('lockbox-shell-')&&k!==CACHE).map(k=>caches.delete(k)))));});

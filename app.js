@@ -5,6 +5,7 @@ const DEFAULTS={privat:['Kontakte','Notfallkontakte','Briefe','Formulare','Versi
 const MAX_FILE=15*1024*1024,MAX_TOTAL=60*1024*1024,MAX_BACKUP=90*1024*1024,ITER=600000,IDLE=5*60*1000;
 const enc=new TextEncoder(),dec=new TextDecoder('utf-8',{fatal:true});
 let db, session=null, scope=null, folder=null, view='home', search='', selected=null, previewUrl=null, busy=false, activity=Date.now(), toastTimer, epoch=0, confirmResolve=null;
+let credentialKey=null, pdfPreview=null, lanController=null;
 let stored=false;const fsize=n=>n<1024?n+' B':n<1024*1024?(n/1024).toFixed(0)+' KB':(n/1024/1024).toFixed(1)+' MB';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const uid=()=>crypto.randomUUID(), time=()=>Date.now(), fmt=n=>new Date(n).toLocaleString('de-DE',{dateStyle:'short',timeStyle:'short'});
@@ -17,7 +18,15 @@ function validName(s){s=String(s).trim();if(!s||s.length>180||/[\u0000-\u001f\u0
 function b64(bytes){let chunks=[];for(let i=0;i<bytes.length;i+=0x8000)chunks.push(String.fromCharCode(...bytes.subarray(i,i+0x8000)));return btoa(chunks.join(''));}
 function unb64(s){if(typeof s!=='string')throw Error('Ungültige Sicherungsdatei.');const bin=atob(s);const arr=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)arr[i]=bin.charCodeAt(i);return arr;}
 function random(n){return crypto.getRandomValues(new Uint8Array(n));}
-async function keyFor(password,salt){const base=await crypto.subtle.importKey('raw',enc.encode(password),'PBKDF2',false,['deriveKey']);return crypto.subtle.deriveKey({name:'PBKDF2',salt:unb64(salt),iterations:ITER,hash:'SHA-256'},base,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);}
+async function passwordKey(password){
+  const bytes=enc.encode(password);
+  try{return await crypto.subtle.importKey('raw',bytes,'PBKDF2',false,['deriveKey']);}
+  finally{bytes.fill(0);}
+}
+async function deriveVaultKey(base,salt){
+  return crypto.subtle.deriveKey({name:'PBKDF2',salt:unb64(salt),iterations:ITER,hash:'SHA-256'},base,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+}
+async function keyFor(password,salt){return deriveVaultKey(await passwordKey(password),salt);}
 function aad(e){return enc.encode('LOCKBOX/v1/'+e.scope+'/'+e.salt+'/'+e.rev);}
 function envelopeCheck(e,which){if(!e||e.version!==1||e.scope!==which||e.kdf!=='PBKDF2-SHA256'||e.iterations!==ITER||typeof e.rev!=='string'||e.rev.length>100||typeof e.salt!=='string'||e.salt.length>64||typeof e.iv!=='string'||e.iv.length>32||typeof e.data!=='string'||e.data.length>MAX_BACKUP*1.35||unb64(e.salt).length!==16||unb64(e.iv).length!==12)throw Error('Sicherung ist ungültig oder gehört zum anderen Bereich.');}
 async function seal(which,state,key,salt){const e={version:1,scope:which,kdf:'PBKDF2-SHA256',iterations:ITER,salt,iv:b64(random(12)),rev:uid()};const raw=enc.encode(JSON.stringify(state));try{e.data=b64(new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv:unb64(e.iv),additionalData:aad(e),tagLength:128},key,raw)));return e;}finally{raw.fill(0);}}
@@ -29,41 +38,273 @@ function readAll(){return new Promise((resolve,reject)=>{const tx=db.transaction
 function persist(entries,expected){return new Promise((resolve,reject)=>{const tx=db.transaction('vaults','readwrite'),os=tx.objectStore('vaults');let conflict=false;for(const k of Object.keys(entries)){const r=os.get(k);r.onsuccess=()=>{if((r.result?.rev??null)!==(expected[k]??null)){conflict=true;tx.abort();return;}os.put(entries[k],k);};}tx.oncomplete=resolve;tx.onabort=()=>reject(Error(conflict?'Der Tresor wurde in einem anderen Fenster geändert. Bitte sperren und neu anmelden.':'Speichern fehlgeschlagen. Nicht gespeicherte Änderungen verworfen.'));tx.onerror=()=>{};});}
 async function save(which,next){if(!session)throw Error('Bitte erneut anmelden.');validateState(next);const ref=session,old=ref[which];const encrypted=await seal(which,next,old.key,old.e.salt);await persist({[which]:encrypted},{[which]:old.e.rev});if(session===ref)ref[which]={key:old.key,e:encrypted,state:next};}
 const st=()=>session[scope].state;
-function clearPreview(){if(previewUrl)URL.revokeObjectURL(previewUrl);previewUrl=null;$('#print-area').replaceChildren();}
-function closeModal(){if(modal.open)modal.close();mc.replaceChildren();}
-function lock(){epoch++;clearPreview();closeModal();session=null;scope=null;folder=null;selected=null;search='';view='login';app.classList.remove('locked-cover');render();notify('LOCKBOX gesperrt.');}
+function clearPreview(){if(pdfPreview){pdfPreview.dispose();pdfPreview=null;}if(previewUrl)URL.revokeObjectURL(previewUrl);previewUrl=null;$('#print-area').replaceChildren();}
+function closeModal(){if(lanController)stopLan();if(modal.open)modal.close();mc.replaceChildren();}
+function lock(){epoch++;clearPreview();stopLan();closeModal();credentialKey=null;session=null;scope=null;folder=null;selected=null;search='';view='login';app.classList.remove('locked-cover');render();notify('LOCKBOX gesperrt.');}
 function enter(which){clearPreview();scope=which;folder=null;search='';selected=null;view='files';render();}
 function home(){if(!session)return;clearPreview();scope=null;folder=null;search='';selected=null;view='home';render();}
 function goFolder(id){folder=id||null;search='';selected=null;clearPreview();view='files';render();}
-function topButtons(){const show=!!session;$('#settings').hidden=!show;$('#lock').hidden=!show;}
+function topButtons(){const show=!!session;$('#settings').hidden=!show;$('#lock').hidden=!show;$('#overview-nav').hidden=!(show&&scope&&(view==='doc'||(view==='files'&&(folder||search))));}
 function render(){topButtons();clearPreview();if(!session){renderLogin();return;}if(view==='home'){app.innerHTML='<section class="hero"><img src="icon-192.png" alt=""><h1>LOCK<span class="accent">BOX</span></h1><p>Persönlich. Sicher. Lokal.</p></section><div class="scope-grid">'+SCOPES.map(k=>'<button class="scope-tile" data-act="enter" data-id="'+k+'">'+icon(k==='privat'?'home':'users')+'<span>'+LABEL[k]+'</span><small>'+session[k].state.files.length+' Dateien</small></button>').join('')+'</div><div class="actions centered">'+btn('backup','Datensicherung','backup')+btn('sync','Datenabgleich','sync')+'</div>';return;}if(view==='files')return renderFiles();if(view==='doc')return renderDoc();if(view==='settings')return renderSettings();}
 function renderLogin(){app.innerHTML='<section class="center panel"><img src="icon-192.png" class="logo-large" alt=""><h1>'+(stored?'Anmelden':'LOCKBOX einrichten')+'</h1><p class="subtitle">'+(stored?'Deine geschützte Dokumentenablage':'Ein Passwort für beide getrennten Bereiche.')+'</p><form id="loginform"><label for="pw">Passwort</label><input id="pw" type="password" autocomplete="'+(stored?'current-password':'new-password')+'" required '+(!stored?'minlength="12"':'')+'>'+(!stored?'<label for="pw2">Passwort wiederholen</label><input id="pw2" type="password" minlength="12" autocomplete="new-password" required><p class="hint">Mindestens 12 Zeichen, möglichst eine lange einzigartige Passphrase. Ohne Passwort ist keine Wiederherstellung möglich.</p>':'')+'<button class="primary wide" type="submit">'+(stored?'Anmelden':'Tresore erstellen')+'</button><p class="error" id="login-error"></p></form><small>Testversion: keine echten privaten oder Versammlungsdaten verwenden.</small></section>';$('#loginform').addEventListener('submit',login);}
-async function login(ev){ev.preventDefault();if(busy)return;const pw=$('#pw').value,field=$('#login-error');if(!stored&&(pw.length<12||pw!==$('#pw2').value)){field.textContent='Die Passwörter stimmen nicht überein oder sind zu kurz.';return;}busy=true;const button=ev.target.querySelector('button');button.disabled=true;field.textContent='Tresore werden '+(stored?'entschlüsselt …':'verschlüsselt …');const gen=epoch;try{const existing=await readAll(),out={},updates={};if(!!existing.privat!==!!existing.versammlung)throw Error('Ein Tresor fehlt. Bitte nicht neu einrichten; Sicherung prüfen.');for(const k of SCOPES){let e=existing[k];const salt=e?e.salt:b64(random(16));const key=await keyFor(pw,salt);const state=e?await openEnvelope(e,key,k):initial(k);if(!e){e=await seal(k,state,key,salt);updates[k]=e;}out[k]={key,e,state};}if(Object.keys(updates).length)await persist(updates,{privat:null,versammlung:null});stored=true;if(gen!==epoch)return;session=out;activity=time();view='home';scope=null;folder=null;render();navigator.storage?.persist?.().catch(()=>{});}catch(e){field.textContent=e.message;}finally{busy=false;button.disabled=false;}}
+async function login(ev){ev.preventDefault();if(busy)return;const pw=$('#pw').value,field=$('#login-error');if(!stored&&(pw.length<12||pw!==$('#pw2').value)){field.textContent='Die Passwörter stimmen nicht überein oder sind zu kurz.';return;}busy=true;const button=ev.target.querySelector('button');button.disabled=true;field.textContent='Tresore werden '+(stored?'entschlüsselt …':'verschlüsselt …');const gen=epoch;try{const existing=await readAll(),out={},updates={},base=await passwordKey(pw);if(!!existing.privat!==!!existing.versammlung)throw Error('Ein Tresor fehlt. Bitte nicht neu einrichten; Sicherung prüfen.');for(const k of SCOPES){let e=existing[k];const salt=e?e.salt:b64(random(16));const key=await deriveVaultKey(base,salt);const state=e?await openEnvelope(e,key,k):initial(k);if(!e){e=await seal(k,state,key,salt);updates[k]=e;}out[k]={key,e,state};}if(Object.keys(updates).length)await persist(updates,{privat:null,versammlung:null});stored=true;if(gen!==epoch)return;session=out;credentialKey=base;activity=time();view='home';scope=null;folder=null;render();navigator.storage?.persist?.().catch(()=>{});}catch(e){field.textContent=e.message;}finally{busy=false;button.disabled=false;}}
 function folderPath(id,s=st()){const result=[];let cursor=id;while(cursor){const f=s.folders.find(x=>x.id===cursor);if(!f)break;result.unshift(f);cursor=f.parent;}return result;}
-function renderFiles(){const s=st(),path=folderPath(folder),q=search.toLocaleLowerCase('de');const folders=s.folders.filter(f=>f.parent===folder),files=s.files.filter(f=>q?f.name.toLocaleLowerCase('de').includes(q):f.folder===folder).sort((a,b)=>a.name.localeCompare(b.name,'de'));app.innerHTML='<div class="titlebar"><h1>'+LABEL[scope]+'</h1>'+btn('home','Bereich wechseln','','ghost')+'</div><div class="crumbs"><button data-act="folder">Ablage</button>'+path.map(f=>' / <button data-act="folder" data-id="'+esc(f.id)+'">'+esc(f.name)+'</button>').join('')+'</div><div class="bar"><input id="search" type="search" placeholder="Dokumente suchen …" aria-label="Dokumente suchen" value="'+esc(search)+'">'+btn('newfolder','Neuer Ordner','','ghost')+btn('import','Dateien importieren','','primary')+'</div>'+(folder&&!q?'<div class="actions folder-actions">'+btn('renamefolder','Ordner umbenennen','','ghost')+btn('deletefolder','Ordner löschen','','ghost danger')+'</div>':'')+'<div id="results"></div><input id="pick" type="file" multiple hidden accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.txt,.csv,.png,.jpg,.jpeg,.gif,.webp,.heic,.heif">';const results=$('#results');function draw(){const query=search.toLocaleLowerCase('de');const fs=st().files.filter(f=>query?f.name.toLocaleLowerCase('de').includes(query):f.folder===folder).sort((a,b)=>a.name.localeCompare(b.name,'de'));results.innerHTML=(!query&&folders.length?'<div class="folders">'+folders.sort((a,b)=>a.name.localeCompare(b.name,'de')).map(f=>'<button class="folder-tile" data-act="folder" data-id="'+esc(f.id)+'">'+icon('folder')+'<span>'+esc(f.name)+'</span><span class="count">'+s.files.filter(x=>x.folder===f.id).length+' Dateien</span></button>').join('')+'</div>':'')+'<h2>'+(query?'Suchergebnisse':'Dateien')+'</h2>'+(fs.length?'<div class="list">'+fs.map(f=>'<button class="file-row" data-act="doc" data-id="'+esc(f.id)+'">'+icon('file')+'<span class="details"><strong>'+esc(f.name)+'</strong><small>'+esc(fsize(f.size))+' · '+esc(query?folderPath(f.folder).map(x=>x.name).join(' / ')||'Ablage':fmt(f.created))+'</small></span><span>›</span></button>').join('')+'</div>':'<div class="empty">'+(query?'Keine passenden Dateien.':'Noch keine Dateien in diesem Ordner.')+'</div>');}draw();$('#search').addEventListener('input',e=>{search=e.target.value;draw();});$('#pick').addEventListener('change',e=>importFiles([...e.target.files]));}
+function renderFiles(){const s=st(),path=folderPath(folder),q=search.toLocaleLowerCase('de');const folders=s.folders.filter(f=>f.parent===folder),files=s.files.filter(f=>q?f.name.toLocaleLowerCase('de').includes(q):f.folder===folder).sort((a,b)=>a.name.localeCompare(b.name,'de'));app.innerHTML='<div class="titlebar"><h1>'+LABEL[scope]+'</h1>'+btn('home','Bereich wechseln','','ghost')+'</div><div class="crumbs"><button data-act="folder">Ablage</button>'+path.map(f=>' / <button data-act="folder" data-id="'+esc(f.id)+'">'+esc(f.name)+'</button>').join('')+'</div><div class="bar"><input id="search" type="search" placeholder="Dokumente suchen …" aria-label="Dokumente suchen" value="'+esc(search)+'">'+btn('newfolder','Neuer Ordner','','ghost')+btn('import','Dateien importieren','','primary')+'</div>'+(folder&&!q?'<div class="actions folder-actions">'+btn('renamefolder','Ordner umbenennen','','ghost')+btn('deletefolder','Ordner löschen','','ghost danger')+'</div>':'')+'<div id="results"></div><input id="pick" type="file" multiple hidden accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.txt,.csv,.png,.jpg,.jpeg,.gif,.webp,.heic,.heif">';const results=$('#results');function draw(){const query=search.toLocaleLowerCase('de');const fs=st().files.filter(f=>query?f.name.toLocaleLowerCase('de').includes(query):f.folder===folder).sort((a,b)=>a.name.localeCompare(b.name,'de'));results.innerHTML=(!query&&folders.length?'<div class="folders">'+folders.sort((a,b)=>a.name.localeCompare(b.name,'de')).map(f=>'<button class="folder-tile" data-act="folder" data-id="'+esc(f.id)+'">'+icon('folder')+'<span>'+esc(f.name)+'</span><span class="count">'+s.files.filter(x=>x.folder===f.id).length+' Dateien</span></button>').join('')+'</div>':'')+'<h2>'+(query?'Suchergebnisse':'Dateien')+'</h2>'+(fs.length?'<div class="list">'+fs.map(f=>'<button class="file-row" data-act="doc" data-id="'+esc(f.id)+'">'+icon('file')+'<span class="details"><strong>'+esc(f.name)+'</strong><small>'+esc(fsize(f.size))+' · '+esc(query?folderPath(f.folder).map(x=>x.name).join(' / ')||'Ablage':fmt(f.created))+'</small></span><span>›</span></button>').join('')+'</div>':'<div class="empty">'+(query?'Keine passenden Dateien.':'Noch keine Dateien in diesem Ordner.')+'</div>');}draw();$('#search').addEventListener('input',e=>{search=e.target.value;topButtons();draw();});$('#pick').addEventListener('change',e=>importFiles([...e.target.files]));}
 function actualMime(f){const data=unb64(f.data.slice(0,Math.min(f.data.length,64)));const head=String.fromCharCode(...data);if(head.startsWith('%PDF-'))return'application/pdf';if(data[0]===137&&head.slice(1,4)==='PNG')return'image/png';if(data[0]===255&&data[1]===216&&data[2]===255)return'image/jpeg';if(head.startsWith('GIF87a')||head.startsWith('GIF89a'))return'image/gif';if(head.startsWith('RIFF')&&head.slice(8,12)==='WEBP')return'image/webp';if(/\.(txt|csv)$/i.test(f.name))return'text/plain';return'application/octet-stream';}
 function blobFor(f){return new Blob([unb64(f.data)],{type:actualMime(f)});}
-function renderDoc(){const f=st().files.find(x=>x.id===selected);if(!f){goFolder(folder);return;}app.innerHTML='<div class="titlebar"><button class="ghost" data-act="back">‹ Zurück</button><small>'+LABEL[scope]+'</small></div><h1 class="doc-title">'+esc(f.name)+'</h1><p class="muted">'+esc(fsize(f.size))+' · '+esc(fmt(f.created))+'</p><div class="doc-preview" id="preview"></div><div class="doc-actions">'+btn('email','E-Mail versenden','mail')+btn('print','Drucken','print')+btn('export','Datei exportieren','download')+(scope==='privat'?btn('share','Teilen / AirDrop','share'):'')+btn('move','Verschieben','move')+btn('rename','Umbenennen','rename')+btn('delete','Löschen','trash','danger')+'</div>';const p=$('#preview'),mime=actualMime(f);if(mime.startsWith('image/')){previewUrl=URL.createObjectURL(blobFor(f));const img=document.createElement('img');img.src=previewUrl;img.alt=f.name;p.append(img);}else if(mime==='application/pdf'){previewUrl=URL.createObjectURL(blobFor(f));const frame=document.createElement('iframe');frame.src=previewUrl;frame.title='PDF-Vorschau';frame.setAttribute('sandbox','allow-same-origin allow-modals');p.append(frame);const note=document.createElement('small');note.textContent='Falls die Vorschau leer bleibt, bitte die PDF-Datei exportieren und im systemeigenen PDF-Programm öffnen.';p.append(note);}else if(mime==='text/plain'){const pre=document.createElement('pre');pre.textContent=new TextDecoder().decode(unb64(f.data)).slice(0,1000000);p.append(pre);}else{p.innerHTML='<div class="empty">'+icon('file')+'<p>Vorschau für dieses Format nicht verfügbar.</p><small>Die Originaldatei bleibt unverändert erhalten.</small></div>';}}
+function showPdf(file,container){
+  container.classList.add('pdf-preview');
+  container.innerHTML='<p class="progress">PDF wird geöffnet …</p>';
+  const owner={disposed:false,task:null,observer:null,resize:null,paint:new Map(),visible:new Set(),
+    dispose(){
+      this.disposed=true;this.observer?.disconnect();this.resize?.disconnect();
+      for(const task of this.paint.values())task.cancel();
+      this.paint.clear();
+      if(this.task)Promise.resolve(this.task.destroy()).catch(()=>{});
+      container.replaceChildren();
+    }
+  };
+  pdfPreview=owner;
+  (async()=>{
+    try{
+      const pdfjs=await import('./pdf.js');
+      if(owner.disposed)return;
+      pdfjs.GlobalWorkerOptions.workerSrc=new URL('./pdf.worker.js',location.href).href;
+      owner.task=pdfjs.getDocument({data:unb64(file.data),isEvalSupported:false,useWasm:false,
+        useWorkerFetch:false,useSystemFonts:true,isOffscreenCanvasSupported:false,
+        enableXfa:false,disableFontFace:false});
+      const doc=await owner.task.promise;
+      if(owner.disposed)return;
+      const pages=document.createElement('div');pages.className='pdf-pages';
+      container.replaceChildren(pages);
+      if(doc.numPages>500)throw Error('Das Dokument hat zu viele Seiten für die integrierte Vorschau.');
+      const canvases=[];
+      let lastWidth=container.clientWidth;
+      const paint=async(canvas)=>{
+        if(owner.disposed||!owner.visible.has(canvas)||owner.paint.has(canvas)||canvas.dataset.rendered==='yes')return;
+        const page=await doc.getPage(Number(canvas.dataset.page));
+        if(owner.disposed||!owner.visible.has(canvas)||owner.paint.has(canvas))return;
+        const base=page.getViewport({scale:1}),width=Math.max(1,pages.clientWidth);
+        const ratio=Math.min(devicePixelRatio||1,2,Math.sqrt(10000000/(width*width*base.height/base.width)));
+        const viewport=page.getViewport({scale:width/base.width*ratio});
+        canvas.width=Math.max(1,Math.floor(viewport.width));canvas.height=Math.max(1,Math.floor(viewport.height));
+        const task=page.render({canvasContext:canvas.getContext('2d',{alpha:false}),canvas,viewport,annotationMode:pdfjs.AnnotationMode.ENABLE});
+        owner.paint.set(canvas,task);
+        try{await task.promise;if(!owner.disposed)canvas.dataset.rendered='yes';}
+        catch(e){if(!owner.disposed&&e?.name!=='RenderingCancelledException')throw e;}
+        finally{owner.paint.delete(canvas);}
+      };
+      const failure=e=>{if(owner.disposed)return;container.innerHTML='<div class="empty"><p>PDF-Vorschau nicht verfügbar.</p><small>'+esc(e?.message||'Datei konnte nicht dargestellt werden.')+'</small></div>';owner.observer?.disconnect();owner.resize?.disconnect();for(const task of owner.paint.values())task.cancel();};
+      const release=canvas=>{
+        const task=owner.paint.get(canvas);
+        if(task){task.cancel();task.promise.catch(()=>{}).then(()=>{if(!owner.disposed&&!owner.visible.has(canvas)){canvas.width=Number(canvas.dataset.baseWidth);canvas.height=Number(canvas.dataset.baseHeight);delete canvas.dataset.rendered;}else if(!owner.disposed){delete canvas.dataset.rendered;paint(canvas).catch(failure);}});return;}
+        if(canvas.dataset.rendered==='yes'){canvas.width=Number(canvas.dataset.baseWidth);canvas.height=Number(canvas.dataset.baseHeight);delete canvas.dataset.rendered;}
+      };
+      owner.observer=new IntersectionObserver(entries=>{
+        for(const entry of entries){
+          const canvas=entry.target;
+          if(entry.isIntersecting){owner.visible.add(canvas);paint(canvas).catch(failure);}
+          else{owner.visible.delete(canvas);release(canvas);}
+        }
+      },{root:container,rootMargin:'500px 0px'});
+      owner.resize=new ResizeObserver(()=>{
+        const width=container.clientWidth;if(!width||Math.abs(width-lastWidth)<3)return;lastWidth=width;
+        for(const canvas of owner.visible){
+          const task=owner.paint.get(canvas);
+          if(task){task.cancel();task.promise.catch(()=>{}).then(()=>{if(!owner.disposed){delete canvas.dataset.rendered;paint(canvas).catch(failure);}});}
+          else{delete canvas.dataset.rendered;paint(canvas).catch(failure);}
+        }
+      });
+      owner.resize.observe(container);
+      for(let number=1;number<=doc.numPages;number++){
+        const page=await doc.getPage(number);if(owner.disposed)return;
+        const size=page.getViewport({scale:1}),canvas=document.createElement('canvas');
+        canvas.className='pdf-page';canvas.dataset.page=String(number);
+        canvas.dataset.baseWidth='100';
+        canvas.dataset.baseHeight=String(Math.max(1,Math.round(size.height/size.width*100)));
+        canvas.width=Number(canvas.dataset.baseWidth);canvas.height=Number(canvas.dataset.baseHeight);
+        canvas.setAttribute('aria-label','Seite '+number+' von '+doc.numPages);
+        pages.append(canvas);canvases.push(canvas);owner.observer.observe(canvas);
+      }
+    }catch(e){if(!owner.disposed)container.innerHTML='<div class="empty"><p>PDF-Vorschau nicht verfügbar.</p><small>Bitte die Datei im PDF-Programm öffnen. '+esc(e?.message||'')+'</small></div>';}
+  })();
+}
+
+function renderDoc(){const f=st().files.find(x=>x.id===selected);if(!f){goFolder(folder);return;}app.innerHTML='<div class="titlebar"><button class="ghost" data-act="back">‹ Zurück</button><small>'+LABEL[scope]+'</small></div><h1 class="doc-title">'+esc(f.name)+'</h1><p class="muted">'+esc(fsize(f.size))+' · '+esc(fmt(f.created))+'</p><div class="doc-preview" id="preview"></div><div class="doc-actions">'+btn('email','E-Mail versenden','mail')+btn('print','Drucken','print')+btn('export','Datei exportieren','download')+(scope==='privat'?btn('share','Teilen / AirDrop','share'):'')+btn('move','Verschieben','move')+btn('rename','Umbenennen','rename')+btn('delete','Löschen','trash','danger')+'</div>';const p=$('#preview'),mime=actualMime(f);if(mime.startsWith('image/')){previewUrl=URL.createObjectURL(blobFor(f));const img=document.createElement('img');img.src=previewUrl;img.alt=f.name;p.append(img);}else if(mime==='application/pdf'){showPdf(f,p);}else if(mime==='text/plain'){const pre=document.createElement('pre');pre.textContent=new TextDecoder().decode(unb64(f.data)).slice(0,1000000);p.append(pre);}else{p.innerHTML='<div class="empty">'+icon('file')+'<p>Vorschau für dieses Format nicht verfügbar.</p><small>Die Originaldatei bleibt unverändert erhalten.</small></div>';}}
 function openDialog(html){mc.innerHTML=html;modal.showModal();}
 function ask(title,body,ok='Bestätigen',inputHtml=''){return new Promise(resolve=>{confirmResolve=resolve;openDialog('<h2>'+esc(title)+'</h2><p>'+esc(body)+'</p>'+inputHtml+'<div class="actions"><button data-confirm="no" class="ghost">Abbrechen</button><button data-confirm="yes" class="primary">'+esc(ok)+'</button></div><p class="error" id="dialog-error"></p>');});}
 modal.addEventListener('click',e=>{const b=e.target.closest('[data-confirm]');if(!b)return;const val=b.dataset.confirm==='yes'?($('#dialog-input')?$('#dialog-input').value:true):null;const r=confirmResolve;confirmResolve=null;closeModal();r?.(val);});
-modal.addEventListener('close',()=>{if(modal.open)return;if(confirmResolve){const r=confirmResolve;confirmResolve=null;r(null);}mc.replaceChildren();});
+modal.addEventListener('close',()=>{if(modal.open)return;stopLan();if(confirmResolve){const r=confirmResolve;confirmResolve=null;r(null);}mc.replaceChildren();});
 async function nameAsk(title,old=''){return ask(title,'Name eingeben.','Speichern','<input id="dialog-input" aria-label="Name" maxlength="180" value="'+esc(old)+'">');}
-async function importFiles(files){if(!files.length||busy||!session)return;busy=true;const which=scope,target=folder,ref=session;try{const allowed=/\.(pdf|docx?|xlsx?|pptx?|odt|ods|txt|csv|png|jpe?g|gif|webp|heic|heif)$/i;let sum=ref[which].state.files.reduce((a,f)=>a+f.size,0);for(const file of files){validName(file.name);if(!allowed.test(file.name))throw Error('Nicht unterstütztes Dateiformat: '+file.name);if(file.size>MAX_FILE||sum+file.size>MAX_TOTAL)throw Error('Testlimit: 15 MB je Datei und 60 MB je Bereich.');if(which==='versammlung'&&/(^|[^a-z0-9])s[\s_-]*21([^0-9]|$)/i.test(file.name))throw Error('S-21-Dateien bleiben außerhalb von LOCKBOX.');sum+=file.size;}if(which==='versammlung'&&!await ask('Versammlungsunterlagen','Nur zulässige Testunterlagen importieren. Ausgefüllte S-21-Dateien und nicht freigegebene vertrauliche Unterlagen dürfen hier nicht abgelegt werden.','Importieren'))return;const next=structuredClone(ref[which].state);for(const file of files){next.files.push({id:uid(),name:validName(file.name),folder:target,size:file.size,mime:String(file.type||'application/octet-stream').slice(0,100),data:b64(new Uint8Array(await file.arrayBuffer())),created:time(),updated:time()});}if(session!==ref)return;await save(which,next);if(session===ref){render();notify(files.length+' Datei(en) verschlüsselt gespeichert.');}}catch(e){err(e);}finally{busy=false;}}
+async function importFiles(files){if(!files.length||busy||!session)return;busy=true;const which=scope,target=folder,ref=session;try{const allowed=/\.(pdf|docx?|xlsx?|pptx?|odt|ods|txt|csv|png|jpe?g|gif|webp|heic|heif)$/i;let sum=ref[which].state.files.reduce((a,f)=>a+f.size,0);for(const file of files){validName(file.name);if(!allowed.test(file.name))throw Error('Nicht unterstütztes Dateiformat: '+file.name);if(file.size>MAX_FILE||sum+file.size>MAX_TOTAL)throw Error('Testlimit: 15 MB je Datei und 60 MB je Bereich.');if(which==='versammlung'&&/(^|[^a-z0-9])s[\s_-]*21([^0-9]|$)/i.test(file.name))throw Error('S-21-Dateien bleiben außerhalb von LOCKBOX.');sum+=file.size;}const next=structuredClone(ref[which].state);for(const file of files){next.files.push({id:uid(),name:validName(file.name),folder:target,size:file.size,mime:String(file.type||'application/octet-stream').slice(0,100),data:b64(new Uint8Array(await file.arrayBuffer())),created:time(),updated:time()});}if(session!==ref)return;await save(which,next);if(session===ref){render();notify(files.length+' Datei(en) verschlüsselt gespeichert.');}}catch(e){err(e);}finally{busy=false;}}
 function download(blob,name){const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;a.rel='noopener';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}
 function shareFile(f){const file=new File([blobFor(f)],f.name,{type:actualMime(f)});if(navigator.canShare?.({files:[file]})){navigator.share({files:[file],title:f.name}).catch(e=>{if(e.name!=='AbortError')err(e);});}else{notify('Dateifreigabe wird hier nicht unterstützt. Bitte Datei exportieren und manuell anhängen.');}}
 function printFile(f){const mime=actualMime(f);if(mime==='application/pdf'){// PDF printing depends on the system PDF viewer; offer its native interface.
 const url=URL.createObjectURL(blobFor(f));const a=document.createElement('a');a.href=url;a.target='_blank';a.rel='noopener noreferrer';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),120000);notify('PDF geöffnet: Bitte den Druckdialog des PDF-Programms verwenden.');return;}
 if(!mime.startsWith('image/')&&mime!=='text/plain'){notify('Dieses Format bitte exportieren und im passenden Programm drucken.');return;}const target=$('#print-area');target.replaceChildren();if(mime.startsWith('image/')){const url=URL.createObjectURL(blobFor(f)),im=document.createElement('img');im.onload=()=>{if(!session||!target.contains(im)){URL.revokeObjectURL(url);return;}window.print();setTimeout(()=>{URL.revokeObjectURL(url);target.replaceChildren();},1000);};im.src=url;target.append(im);}else{const pre=document.createElement('pre');pre.textContent=new TextDecoder().decode(unb64(f.data));target.append(pre);window.print();setTimeout(()=>target.replaceChildren(),1000);}}
 function exportDoc(f){if(scope==='privat'){download(blobFor(f),f.name);return;}openDialog('<h2>Kontrollierter Export</h2><p>Die Datei wird unverschlüsselt ausgegeben. Speichere sie ausschließlich lokal oder auf einem zugelassenen Datenträger und lösche sie danach, wenn sie nicht mehr benötigt wird.</p><p class="hint">Keine iCloud, keine allgemeine Freigabe und keine private E-Mail für Versammlungsunterlagen.</p><div class="actions"><button data-act="closemodal">Abbrechen</button>'+btn('plainexport','Lokal exportieren','','primary')+'</div>');}
-function emailDoc(f){if(scope==='privat'){shareFile(f);return;}openDialog('<h2>Versand über jwpub.org</h2><p>LOCKBOX kann technisch kein bestimmtes Absenderkonto erzwingen und speichert keine E-Mail-Zugangsdaten.</p><p>Nur wenn der Versand zulässig ist: Datei lokal exportieren, dein geschütztes jwpub.org-Konto selbst öffnen, Empfänger und Absender prüfen und die Datei dort anhängen. Anschließend die vorübergehende Datei löschen.</p><p class="hint">Kein Versand über private E-Mail-Konten. Kein allgemeines Teilen-Menü.</p><div class="actions"><button data-act="closemodal">Abbrechen</button>'+btn('plainexport','Datei lokal bereitstellen','','primary')+'</div>');}
-function renderSettings(){app.innerHTML='<section class="settings-panel"><div class="titlebar"><h1>Einstellungen</h1>'+btn('home','Zurück','','ghost')+'</div><div class="panel"><h2>Datenschutz & Speicher</h2><p class="muted">Zwei getrennte verschlüsselte Tresore · AES-256-GCM · Sperre nach fünf Minuten Inaktivität.</p><p id="storage-status">Speicherstatus wird geprüft …</p><p class="hint">Browserdaten können gelöscht werden. Regelmäßig externe verschlüsselte Sicherungen erstellen. Keine Cloud-Backups für vertrauliche Daten verwenden.</p><p>Face ID ist noch nicht freigegeben. Die sichere Entschlüsselung per Face ID muss zuerst auf deinen Geräten geprüft werden.</p></div><div class="panel"><h2>Datensicherung & Datenabgleich</h2><div class="action-grid">'+btn('backup','Sicherung erstellen','backup')+btn('restore','Sicherung wiederherstellen','download')+btn('sync','Datenabgleich','sync')+'</div></div><div class="panel"><h2>Versammlung</h2><p>Nur zugelassene Unterlagen. Keine S-21-Dateien oder nicht genehmigte vertrauliche Aufzeichnungen. Versand ausschließlich manuell über jwpub.org.</p><p>Aufbewahrungsfristen und alte Sicherungen regelmäßig prüfen. Gelöschte Dateien sind in früheren Sicherungen möglicherweise weiterhin enthalten.</p></div></section>';Promise.all([navigator.storage?.persisted?.(),navigator.storage?.estimate?.()]).then(([p,e])=>{const el=$('#storage-status');if(el)el.textContent='Dauerhafter Browserspeicher: '+(p?'gewährt':'nicht bestätigt')+(e?.usage!==undefined?' · Speicherbelegung des Ursprungs: '+fsize(e.usage):'');}).catch(()=>{const el=$('#storage-status');if(el)el.textContent='Speicherstatus nicht verfügbar.';});}
-function backupDialog(sync=false){openDialog('<h2>'+(sync?'Datenabgleich':'Datensicherung')+'</h2><p>'+(sync?'Exportiere einen verschlüsselten Bereich, übertrage ihn per USB-C oder AirDrop und importiere ihn auf dem anderen Gerät.':'Erstelle eine verschlüsselte Sicherungsdatei. Wähle im Systemdialog einen USB-Stick oder einen lokalen Speicherort.')+'</p><div class="action-grid">'+SCOPES.map(k=>btn('backupone',LABEL[k],'backup','',k)).join('')+'</div><p class="muted">Letzte erzeugte Sicherung: '+SCOPES.map(k=>LABEL[k]+': '+(session[k].state.lastBackup?fmt(session[k].state.lastBackup):'noch keine')).join(' · ')+'</p><div class="actions">'+btn(sync?'mergepick':'restore','Sicherung importieren','','ghost')+btn('closemodal','Schließen','','ghost')+'</div><p class="hint">Sicherungsdateien der beiden Bereiche getrennt aufbewahren. Eine erzeugte Datei ist noch keine bestätigte externe Sicherung.</p>');}
+function emailDoc(f){
+  if(scope==='privat'){shareFile(f);return;}
+  download(blobFor(f),f.name);
+}
+function renderSettings(){
+  app.innerHTML='<section class="settings-panel"><div class="titlebar"><h1>Einstellungen</h1>'+btn('home','Zurück','','ghost')+'</div><div class="panel"><h2>Datensicherung & Datenabgleich</h2><div class="action-grid">'+btn('backup','Sicherung erstellen','backup')+btn('restore','Sicherung wiederherstellen','download')+btn('sync','Datenabgleich','sync')+'</div></div></section>';
+}
+function backupDialog(sync=false,fileSync=false){if(sync&&!fileSync){openDialog('<h2>Datenabgleich</h2><div class="action-grid">'+btn('lan','WLAN-Verbindung','sync','primary')+btn('file-sync','Sicherungsdatei','backup')+'</div><div class="actions">'+btn('closemodal','Schließen','','ghost')+'</div>');return;}openDialog('<h2>'+(sync?'Datenabgleich':'Datensicherung')+'</h2><p>'+(sync?'Exportiere einen verschlüsselten Bereich, übertrage ihn per USB-C oder AirDrop und importiere ihn auf dem anderen Gerät.':'Erstelle eine verschlüsselte Sicherungsdatei. Wähle im Systemdialog einen USB-Stick oder einen lokalen Speicherort.')+'</p><div class="action-grid">'+SCOPES.map(k=>btn('backupone',LABEL[k],'backup','',k)).join('')+'</div><p class="muted">Letzte erzeugte Sicherung: '+SCOPES.map(k=>LABEL[k]+': '+(session[k].state.lastBackup?fmt(session[k].state.lastBackup):'noch keine')).join(' · ')+'</p><div class="actions">'+btn(sync?'mergepick':'restore','Sicherung importieren','','ghost')+btn('closemodal','Schließen','','ghost')+'</div><p class="hint">Sicherungsdateien der beiden Bereiche getrennt aufbewahren. Eine erzeugte Datei ist noch keine bestätigte externe Sicherung.</p>');}
 async function backupOne(which){if(!SCOPES.includes(which)||!session)return;const ref=session,next=structuredClone(ref[which].state);next.lastBackup=time();await save(which,next);if(session!==ref)return;const text=JSON.stringify({format:'LOCKBOX-BACKUP',version:1,vault:ref[which].e});const name='LOCKBOX-'+which+'-'+new Date().toISOString().replace(/[:.]/g,'-')+'.lockbox';const blob=new Blob([text],{type:'application/octet-stream'});closeModal();openDialog('<h2>Verschlüsselte Sicherung</h2><p>'+esc(LABEL[which])+' · '+esc(fsize(blob.size))+'</p><p>Speichere die Datei in „Auf meinem iPhone/iPad“ oder direkt auf einem USB-C-Speicher. Verschlüsselte Sicherungen lassen sich auch per AirDrop übertragen.</p><div id="backup-download"></div><div class="actions">'+btn('closemodal','Schließen','','ghost')+'</div>');const slot=$('#backup-download');const downloadButton=document.createElement('button');downloadButton.className='primary wide';downloadButton.textContent='Sicherung speichern';downloadButton.onclick=()=>download(blob,name);slot.append(downloadButton);const file=new File([blob],name,{type:'application/octet-stream'});if(navigator.canShare?.({files:[file]})){const shareButton=document.createElement('button');shareButton.className='wide';shareButton.textContent='Über Dateien / AirDrop teilen';shareButton.onclick=()=>navigator.share({files:[file],title:name}).catch(e=>{if(e.name!=='AbortError')err(e);});slot.append(shareButton);}}
-function pickBackup(merge){closeModal();openDialog('<h2>'+(merge?'Daten abgleichen':'Sicherung wiederherstellen')+'</h2><p>'+(merge?'Gelöschte Einträge werden nicht wieder eingefügt. Bei Änderungen entscheidet das jüngere Änderungsdatum; unterschiedliche Originaldateien bleiben erhalten.':'Die Sicherung ersetzt nur den ausgewählten Bereich. Neuere Änderungen können verloren gehen und ältere gelöschte Dateien zurückkehren. Vorher aktuellen Tresor sichern.')+'</p><label for="backup-file">Verschlüsselte Sicherungsdatei</label><input id="backup-file" type="file" accept=".lockbox,application/octet-stream"><label for="backup-password">Passwort der Sicherung</label><input id="backup-password" type="password" autocomplete="off"><div class="actions">'+btn('closemodal','Abbrechen','','ghost')+btn(merge?'mergeconfirm':'restoreconfirm',merge?'Abgleichen':'Wiederherstellen','','primary')+'</div><p id="restore-error" class="error"></p>');}
+function pickBackup(merge){
+  closeModal();
+  openDialog('<h2>'+(merge?'Daten abgleichen':'Sicherung wiederherstellen')+'</h2><div class="file-picker"><span id="backup-name" class="muted">Keine Datei ausgewählt</span><button type="button" class="primary" id="backup-choose">Datei auswählen</button><input id="backup-file" type="file" accept=".lockbox,application/octet-stream" hidden></div><div id="backup-alternate" hidden><label for="backup-password">Abweichendes Passwort der Sicherung</label><input id="backup-password" type="password" autocomplete="off"></div><div class="actions">'+btn('closemodal','Abbrechen','','ghost')+btn(merge?'mergeconfirm':'restoreconfirm',merge?'Abgleichen':'Wiederherstellen','','primary')+'</div><p id="restore-error" class="error"></p>');
+  const input=$('#backup-file');
+  $('#backup-choose').onclick=()=>input.click();
+  input.onchange=()=>{
+    $('#backup-name').textContent=input.files[0]?.name||'Keine Datei ausgewählt';
+    $('#backup-alternate').hidden=true;
+    $('#backup-password').value='';
+    $('#restore-error').textContent='';
+  };
+}
 function mergeState(a,b){const deleted=new Set([...a.deleted,...b.deleted]);const folders=new Map(),files=new Map();for(const f of [...a.folders,...b.folders])if(!deleted.has(f.id)&&(!folders.has(f.id)||folders.get(f.id).updated<f.updated))folders.set(f.id,{...f});for(const f of folders.values())if(f.parent&&!folders.has(f.parent))f.parent=null;for(const f of folders.values()){let p=f.parent,seen=new Set([f.id]);while(p){if(seen.has(p)){f.parent=null;break;}seen.add(p);p=folders.get(p)?.parent;}}for(const f of [...a.files,...b.files]){if(deleted.has(f.id))continue;const old=files.get(f.id);if(old&&old.data!==f.data){const copy={...f,id:uid(),name:(f.name.slice(0,155)+' (Konflikt)'),updated:time()};files.set(copy.id,copy);}else if(!old||old.updated<f.updated)files.set(f.id,{...f});}for(const f of files.values())if(f.folder&&!folders.has(f.folder))f.folder=null;return validateState({schema:1,files:[...files.values()],folders:[...folders.values()],deleted:[...deleted],lastBackup:a.lastBackup});}
-async function readBackup(merge){const fi=$('#backup-file').files[0],password=$('#backup-password').value,status=$('#restore-error');if(!fi||!password){status.textContent='Datei und Passwort auswählen.';return;}if(fi.size>MAX_BACKUP*1.35){status.textContent='Sicherungsdatei zu groß.';return;}const ref=session;try{status.textContent='Sicherung wird geprüft …';const obj=JSON.parse(await fi.text());if(obj.format!=='LOCKBOX-BACKUP'||obj.version!==1||!SCOPES.includes(obj.vault?.scope))throw Error('Keine gültige LOCKBOX-Sicherung.');const which=obj.vault.scope;envelopeCheck(obj.vault,which);const key=await keyFor(password,obj.vault.salt), incoming=await openEnvelope(obj.vault,key,which);if(session!==ref)return;const next=merge?mergeState(ref[which].state,incoming):incoming;closeModal();const confirm=await ask(merge?'Daten zusammenführen':'Tresor ersetzen',LABEL[which]+': '+next.files.length+' Dateien nach '+(merge?'Abgleich':'Wiederherstellung')+'. '+(merge?'Löschmarkierungen bleiben wirksam.':'Der bisherige Bereich wird überschrieben. Hast du ihn zuvor gesichert?'),merge?'Abgleichen':'Ersetzen');if(!confirm||session!==ref)return;await save(which,next);home();notify(LABEL[which]+': '+(merge?'Daten abgeglichen.':'Sicherung wiederhergestellt.'));}catch(e){if(status.isConnected)status.textContent=e.message;else err(e);}}
-async function handle(a,id){if(a==='closemodal'){closeModal();return;}if(!session)return;if(a==='enter'){if(SCOPES.includes(id))enter(id);return;}if(a==='home'){home();return;}if(a==='folder'){goFolder(id);return;}if(a==='doc'){selected=id;view='doc';render();return;}if(a==='back'){goFolder(folder);return;}if(a==='import'){$('#pick').click();return;}if(a==='backup'){backupDialog();return;}if(a==='sync'){backupDialog(true);return;}if(a==='restore'||a==='mergepick'){pickBackup(a==='mergepick');return;}if(a==='backupone'){await backupOne(id);return;}if(a==='restoreconfirm'||a==='mergeconfirm'){await readBackup(a==='mergeconfirm');return;}if(!scope)return;
+async function decodeBackup(obj,base,explicitPassword=''){
+  if(obj?.format!=='LOCKBOX-BACKUP'||obj.version!==1||!SCOPES.includes(obj.vault?.scope))throw Error('Keine gültige LOCKBOX-Sicherung.');
+  const which=obj.vault.scope;
+  envelopeCheck(obj.vault,which);
+  const key=explicitPassword?await keyFor(explicitPassword,obj.vault.salt):await deriveVaultKey(base,obj.vault.salt);
+  return {which,state:await openEnvelope(obj.vault,key,which)};
+}
+async function readBackup(merge){
+  const input=$('#backup-file'),fi=input?.files[0],status=$('#restore-error');
+  if(!fi){status.textContent='Bitte eine Sicherungsdatei auswählen.';return;}
+  if(fi.size>MAX_BACKUP*1.35){status.textContent='Sicherungsdatei zu groß.';return;}
+  const ref=session,base=credentialKey,alternate=$('#backup-alternate'),passwordField=$('#backup-password');
+  try{
+    status.textContent='Sicherung wird geprüft …';
+    const obj=JSON.parse(await fi.text());
+    if(obj?.format!=='LOCKBOX-BACKUP'||obj.version!==1||!SCOPES.includes(obj.vault?.scope))throw Error('Keine gültige LOCKBOX-Sicherung.');
+    envelopeCheck(obj.vault,obj.vault.scope);
+    let incoming;
+    try{incoming=await decodeBackup(obj,base,passwordField.value);}
+    catch(e){
+      if(session!==ref||!status.isConnected)return;
+      alternate.hidden=false;
+      status.textContent='Mit dem aktuellen Passwort nicht lesbar. Falls die Sicherung ein anderes Passwort hat, gib es hier ein. Andernfalls ist die Datei möglicherweise beschädigt.';
+      passwordField.value='';
+      return;
+    }
+    if(session!==ref||!status.isConnected)return;
+    const which=incoming.which,next=merge?mergeState(ref[which].state,incoming.state):incoming.state;
+    closeModal();
+    const confirm=await ask(merge?'Daten zusammenführen':'Tresor ersetzen',LABEL[which]+': '+next.files.length+' Dateien nach '+(merge?'Abgleich':'Wiederherstellung')+'. '+(merge?'':'Der bisherige Bereich wird überschrieben. Hast du ihn zuvor gesichert?'),merge?'Abgleichen':'Ersetzen');
+    if(!confirm||session!==ref)return;
+    await save(which,next);home();notify(LABEL[which]+': '+(merge?'Daten abgeglichen.':'Sicherung wiederhergestellt.'));
+  }catch(e){if(status.isConnected)status.textContent=e.message;else err(e);}
+}
+function stopLan(){
+  if(!lanController)return;
+  const controller=lanController;lanController=null;
+  controller.peer?.close();controller.base=null;controller.ref=null;
+}
+function showLanDialog(){
+  stopLan();
+  if(typeof RTCPeerConnection!=='function'){
+    openDialog('<h2>WLAN-Verbindung</h2><p>Dieser Browser unterstützt keine direkte Geräteverbindung. Bitte den Datenabgleich per Sicherungsdatei verwenden.</p><div class="actions">'+btn('closemodal','Schließen','','ghost')+'</div>');
+    return;
+  }
+  openDialog('<h2>WLAN-Datenabgleich</h2><p class="pair-note">Beide Geräte müssen im selben WLAN sein. Nur Testdaten verwenden.</p><label for="lan-scope">Bereich</label><select id="lan-scope">'+SCOPES.map(k=>'<option value="'+k+'">'+LABEL[k]+'</option>').join('')+'</select><div class="pair-actions"><button id="lan-offer" class="primary">Verbindung erstellen</button><button id="lan-answer">Verbindung annehmen</button></div><div id="lan-pair"></div><div id="lan-verify" hidden><label>Sicherheitscode auf beiden Geräten vergleichen</label><div class="pair-code" id="lan-code"></div><button id="lan-confirm" class="primary wide" disabled>Code stimmt – Abgleich starten</button></div><p id="lan-status" class="wlan-progress" role="status"></p><div class="actions">'+btn('closemodal','Schließen','','ghost')+'</div>');
+  const controller={peer:null,ref:session,base:credentialKey,active:true};
+  lanController=controller;
+  const alive=()=>lanController===controller&&session===controller.ref&&modal.open;
+  const status=msg=>{if(alive())$('#lan-status').textContent=msg;};
+  const hideChoice=()=>{for(const id of ['lan-scope','lan-offer','lan-answer'])$('#'+id).disabled=true;};
+  const pairArea=$('#lan-pair');
+  function button(label,fn,primary=false){
+    const b=document.createElement('button');b.type='button';b.textContent=label;b.className=(primary?'primary ':'')+'wide';
+    b.onclick=fn;return b;
+  }
+  function showFile(text,type){
+    if(!alive())return;
+    const name=type==='offer'?'LOCKBOX-Verbindung.json':'LOCKBOX-Antwort.json';
+    const file=new File([text],name,{type:'application/json'});
+    pairArea.append(button(type==='offer'?'Verbindungsdatei speichern':'Antwortdatei speichern',()=>download(file,name)));
+    if(navigator.canShare?.({files:[file]}))pairArea.append(button('Kopplungsdatei per AirDrop teilen',()=>navigator.share({files:[file],title:name}).catch(e=>{if(e.name!=='AbortError')status(e.message);}),true));
+  }
+  function pickPair(label,onFile){
+    const field=document.createElement('input');field.type='file';field.accept='.json,application/json';field.hidden=true;
+    const pick=button(label,()=>field.click(),true);
+    field.onchange=async()=>{
+      const f=field.files[0];if(!f||!alive())return;
+      pick.disabled=true;
+      try{if(f.size>30000)throw Error('Kopplungsdatei ungültig.');await onFile(await f.text());}
+      catch(e){if(alive()){status(e.message);controller.peer?.close();$('#lan-confirm').disabled=true;}}
+      finally{if(alive())pick.disabled=false;}
+    };
+    pairArea.append(pick,field);
+  }
+  function makePeer(){
+    const which=$('#lan-scope').value;
+    if(!SCOPES.includes(which)||!alive())throw Error('Bereich wählen.');
+    hideChoice();
+    const peer=new LockboxLAN.Peer(which,{
+      status,
+      code:(code,connected)=>{
+        if(!alive()||!code)return;
+        $('#lan-code').textContent=code.slice(0,4)+' '+code.slice(4);
+        $('#lan-verify').hidden=false;
+        $('#lan-confirm').disabled=!connected||peer.confirmed;
+      },
+      payload:()=>{
+        if(!alive())throw Error('LOCKBOX ist gesperrt.');
+        return JSON.stringify({format:'LOCKBOX-BACKUP',version:1,vault:controller.ref[which].e});
+      },
+      prepare:async text=>{
+        if(!alive())throw Error('LOCKBOX ist gesperrt.');
+        const incoming=await decodeBackup(JSON.parse(text),controller.base);
+        if(!alive()||incoming.which!==which)throw Error('Die Sicherung gehört zu einem anderen Bereich.');
+        return mergeState(controller.ref[which].state,incoming.state);
+      },
+      commit:async next=>{
+        if(!alive())throw Error('LOCKBOX ist gesperrt.');
+        await save(which,next);
+      },
+      done:()=>{if(alive()){render();notify(LABEL[which]+': Datenabgleich abgeschlossen.');}},
+      error:(message,localDone)=>{
+        status(message+(localDone?' Der lokale Bereich wurde bereits gespeichert. Bitte beide Geräte prüfen.':''));
+        if(alive())$('#lan-confirm').disabled=true;
+      }
+    });
+    controller.peer=peer;
+    return peer;
+  }
+  $('#lan-offer').onclick=async()=>{
+    if(!alive()||controller.peer)return;
+    try{
+      const peer=makePeer();status('Verbindung wird vorbereitet …');
+      const code=await peer.offer();if(!alive())return;
+      status('Verbindungsdatei an das zweite Gerät übertragen und dort „Verbindung annehmen“ wählen.');
+      showFile(code,'offer');
+      pickPair('Antwortdatei auswählen',async text=>{await peer.acceptAnswer(text);if(alive())status('Verbindung wird hergestellt …');});
+    }catch(e){status(e.message);controller.peer?.close();}
+  };
+  $('#lan-answer').onclick=()=>{
+    if(!alive()||controller.peer)return;
+    hideChoice();
+    status('Wähle die Verbindungsdatei vom ersten Gerät.');
+    pickPair('Verbindungsdatei auswählen',async text=>{
+      if(controller.peer)throw Error('Bitte die Kopplung neu starten.');
+      const peer=makePeer();status('Antwort wird vorbereitet …');
+      const reply=await peer.acceptOffer(text);if(!alive())return;
+      pairArea.replaceChildren();showFile(reply,'answer');
+      status('Antwortdatei an das erste Gerät zurückgeben.');
+    });
+  };
+  $('#lan-confirm').onclick=()=>{
+    if(!alive()||!controller.peer)return;
+    try{controller.peer.confirm();$('#lan-confirm').disabled=true;}
+    catch(e){status(e.message);}
+  };
+}
+
+async function handle(a,id){if(a==='closemodal'){closeModal();return;}if(!session)return;if(a==='enter'){if(SCOPES.includes(id))enter(id);return;}if(a==='home'){home();return;}if(a==='folder'){goFolder(id);return;}if(a==='overview'){if(scope)goFolder(null);return;}if(a==='doc'){selected=id;view='doc';render();return;}if(a==='back'){goFolder(folder);return;}if(a==='import'){$('#pick').click();return;}if(a==='backup'){backupDialog();return;}if(a==='sync'){backupDialog(true);return;}if(a==='file-sync'){closeModal();backupDialog(true,true);return;}if(a==='lan'){closeModal();showLanDialog();return;}if(a==='restore'||a==='mergepick'){pickBackup(a==='mergepick');return;}if(a==='backupone'){await backupOne(id);return;}if(a==='restoreconfirm'||a==='mergeconfirm'){await readBackup(a==='mergeconfirm');return;}if(!scope)return;
 const which=scope,ref=session,f=st().files.find(x=>x.id===selected);if(a==='email'&&f){emailDoc(f);return;}if(a==='share'&&f&&which==='privat'){shareFile(f);return;}if(a==='export'&&f){exportDoc(f);return;}if(a==='plainexport'&&f){closeModal();download(blobFor(f),f.name);return;}if(a==='print'&&f){if(which==='versammlung'&&!await ask('Vertrauliche Unterlagen drucken','Nur an einem berechtigten Drucker ausgeben. Ausdrucke sofort entnehmen.','Drucken'))return;if(session===ref)printFile(f);return;}
 const next=structuredClone(st());if(a==='newfolder'){const name=await nameAsk('Neuer Ordner');if(name===null)return;next.folders.push({id:uid(),name:validName(name),parent:folder,updated:time()});}else if(a==='renamefolder'){const target=next.folders.find(x=>x.id===folder);if(!target)return;const name=await nameAsk('Ordner umbenennen',target.name);if(name===null)return;target.name=validName(name);target.updated=time();}else if(a==='deletefolder'){if(next.folders.some(x=>x.parent===folder)||next.files.some(x=>x.folder===folder))throw Error('Bitte zuerst alle Dateien und Unterordner verschieben oder löschen.');const target=next.folders.find(x=>x.id===folder);if(!target||!await ask('Ordner löschen','Der leere Ordner wird entfernt.','Löschen'))return;next.deleted.push(folder);next.folders=next.folders.filter(x=>x.id!==folder);folder=target.parent;}else if(a==='rename'&&f){const name=await nameAsk('Datei umbenennen',f.name);if(name===null)return;const target=next.files.find(x=>x.id===f.id);target.name=validName(name);if(which==='versammlung'&&/(^|[^a-z0-9])s[\s_-]*21([^0-9]|$)/i.test(target.name))throw Error('S-21-Dateien bleiben außerhalb von LOCKBOX.');target.updated=time();}else if(a==='move'&&f){const opts=['<option value="">Ablage</option>',...next.folders.map(x=>'<option value="'+esc(x.id)+'" '+(x.id===f.folder?'selected':'')+'>'+esc(folderPath(x.id,next).map(y=>y.name).join(' / '))+'</option>')].join('');const dest=await ask('Datei verschieben','Zielordner auswählen.','Verschieben','<select id="dialog-input" aria-label="Zielordner">'+opts+'</select>');if(dest===null)return;const target=next.files.find(x=>x.id===f.id);target.folder=dest||null;target.updated=time();folder=dest||null;}else if(a==='delete'&&f){if(!await ask('Datei löschen','Die Datei wird aus diesem Tresor gelöscht. Ältere externe Sicherungen können sie weiterhin enthalten.','Endgültig löschen'))return;next.deleted.push(f.id);next.files=next.files.filter(x=>x.id!==f.id);selected=null;view='files';}else{return;}
 if(session!==ref)return;await save(which,next);if(session===ref){render();notify('Änderung gespeichert.');}}
