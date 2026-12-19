@@ -10,6 +10,8 @@ let stored=false;const fsize=n=>n<1024?n+' B':n<1024*1024?(n/1024).toFixed(0)+' 
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const uid=()=>crypto.randomUUID(), time=()=>Date.now(), fmt=n=>new Date(n).toLocaleString('de-DE',{dateStyle:'short',timeStyle:'short'});
 const ICONS={home:'<path d="M3 10 12 3l9 7v11h-7v-7h-4v7H3z"/>',users:'<circle cx="9" cy="8" r="3"/><path d="M2 21v-3a7 7 0 0 1 14 0v3M16 5a3 3 0 0 1 0 6m2 3a5 5 0 0 1 4 5v2"/>',folder:'<path d="M3 6h7l2 3h9v12H3z"/>',file:'<path d="M5 3h9l5 5v13H5zM14 3v6h5M8 13h8m-8 4h8"/>',mail:'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 7 9-7"/>',print:'<path d="M6 9V3h12v6M6 17H3V9h18v8h-3M6 14h12v8H6z"/>',download:'<path d="M12 3v13m-5-5 5 5 5-5M4 17v4h16v-4"/>',share:'<path d="M12 16V3m-5 5 5-5 5 5M5 10H3v11h18V10h-2"/>',move:'<path d="M3 6h7l2 3h9v12H3zM8 15h8m-3-3 3 3-3 3"/>',rename:'<path d="m4 15 11-11 5 5L9 20H4zM13 6l5 5"/>',trash:'<path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/>',backup:'<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M6 15h1m3 0h8M9 8h6"/>',sync:'<path d="M4 8a8 8 0 0 1 14-2l3 3m0-5v5h-5M20 16a8 8 0 0 1-14 2l-3-3m0 5v-5h5"/>',lock:'<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/>'};
+ICONS.notebook='<rect x="5" y="3" width="15" height="18" rx="2"/><path d="M9 3v18M3 7h4M3 12h4M3 17h4M12 8h5m-5 4h5m-5 4h4"/>';
+ICONS.check='<path d="m5 12 4 4L19 6"/>';
 const icon=k=>'<svg class="svg-icon" aria-hidden="true" viewBox="0 0 24 24">'+(ICONS[k]||ICONS.file)+'</svg>';
 const btn=(a,t,i='',cls='',id='')=>'<button type="button" class="'+cls+'" data-act="'+a+'"'+(id?' data-id="'+esc(id)+'"':'')+'>'+(i?icon(i):'')+'<span>'+esc(t)+'</span></button>';
 function notify(msg){const el=$('#toast');el.textContent=msg;el.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.hidden=true,4500);}
@@ -17,6 +19,31 @@ function err(e){notify(e?.message||'Vorgang fehlgeschlagen.');}
 function validName(s){s=String(s).trim();if(!s||s.length>180||/[\u0000-\u001f\u007f/\\]/.test(s))throw Error('Bitte einen gültigen Namen eingeben (max. 180 Zeichen).');return s;}
 function b64(bytes){let chunks=[];for(let i=0;i<bytes.length;i+=0x8000)chunks.push(String.fromCharCode(...bytes.subarray(i,i+0x8000)));return btoa(chunks.join(''));}
 function unb64(s){if(typeof s!=='string')throw Error('Ungültige Sicherungsdatei.');const bin=atob(s);const arr=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)arr[i]=bin.charCodeAt(i);return arr;}
+const NOTE_LIMIT=10000;
+function isNotebookRecord(f){return f.kind==='lockbox-note'||f.kind==='lockbox-task';}
+function notebookText(f){return dec.decode(unb64(f.data));}
+function validateNotebookRecord(f){
+  if(f.mime!=='text/plain'||f.size>NOTE_LIMIT*4||typeof f.done!=='boolean'||(f.kind==='lockbox-note'&&f.done))throw Error('Beschädigter Notizbucheintrag.');
+  const bytes=unb64(f.data),body=dec.decode(bytes);
+  if(bytes.length!==f.size||!body.trim()||body.length>NOTE_LIMIT)throw Error('Beschädigter Notizbucheintrag.');
+}
+function makeNotebookRecord(kind,body,done=false,previous=null){
+  if(kind!=='lockbox-note'&&kind!=='lockbox-task')throw Error('Ungültiger Eintrag.');
+  body=String(body).trim();
+  if(!body||body.length>NOTE_LIMIT)throw Error('Bitte Text eingeben (max. 10.000 Zeichen).');
+  const bytes=enc.encode(body),id=uid(),now=time();
+  return {id,name:(kind==='lockbox-task'?'Aufgabe-':'Notiz-')+id+'.txt',folder:null,size:bytes.length,mime:'text/plain',data:b64(bytes),created:previous?.created??now,updated:now,kind,done:kind==='lockbox-task'&&done===true};
+}
+function changeNotebook(state,oldId,record){
+  const next=structuredClone(state);
+  if(oldId){
+    if(!next.files.some(f=>f.id===oldId&&isNotebookRecord(f)))throw Error('Eintrag nicht mehr verfügbar.');
+    next.files=next.files.filter(f=>f.id!==oldId);
+    next.deleted.push(oldId);
+  }
+  if(record)next.files.push(record);
+  return validateState(next);
+}
 function random(n){return crypto.getRandomValues(new Uint8Array(n));}
 async function passwordKey(password){
   const bytes=enc.encode(password);
@@ -30,7 +57,7 @@ async function keyFor(password,salt){return deriveVaultKey(await passwordKey(pas
 function aad(e){return enc.encode('LOCKBOX/v1/'+e.scope+'/'+e.salt+'/'+e.rev);}
 function envelopeCheck(e,which){if(!e||e.version!==1||e.scope!==which||e.kdf!=='PBKDF2-SHA256'||e.iterations!==ITER||typeof e.rev!=='string'||e.rev.length>100||typeof e.salt!=='string'||e.salt.length>64||typeof e.iv!=='string'||e.iv.length>32||typeof e.data!=='string'||e.data.length>MAX_BACKUP*1.35||unb64(e.salt).length!==16||unb64(e.iv).length!==12)throw Error('Sicherung ist ungültig oder gehört zum anderen Bereich.');}
 async function seal(which,state,key,salt){const e={version:1,scope:which,kdf:'PBKDF2-SHA256',iterations:ITER,salt,iv:b64(random(12)),rev:uid()};const raw=enc.encode(JSON.stringify(state));try{e.data=b64(new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv:unb64(e.iv),additionalData:aad(e),tagLength:128},key,raw)));return e;}finally{raw.fill(0);}}
-function validateState(s){if(!s||s.schema!==1||!Array.isArray(s.files)||!Array.isArray(s.folders)||!Array.isArray(s.deleted)||s.files.length>10000||s.folders.length>2000||s.deleted.length>50000)throw Error('Unbekannter oder beschädigter Tresor.');let total=0;const ids=new Set(),folders=new Set();for(const f of s.folders){if(typeof f.id!=='string'||ids.has(f.id)||typeof f.name!=='string'||f.name.length>180||typeof f.updated!=='number'||!(f.parent===null||typeof f.parent==='string'))throw Error('Beschädigte Ordnerdaten.');ids.add(f.id);folders.add(f.id);}for(const f of s.folders){let p=f.parent,seen=new Set([f.id]);while(p!==null){if(seen.has(p)||!folders.has(p))throw Error('Ungültige Ordnerstruktur.');seen.add(p);p=s.folders.find(x=>x.id===p).parent;}}for(const f of s.files){if(typeof f.id!=='string'||ids.has(f.id)||typeof f.name!=='string'||f.name.length>180||typeof f.data!=='string'||!Number.isSafeInteger(f.size)||f.size<0||f.size>MAX_FILE||f.data.length!==4*Math.ceil(f.size/3)||!(f.folder===null||folders.has(f.folder))||typeof f.updated!=='number'||typeof f.created!=='number'||typeof f.mime!=='string'||f.mime.length>100)throw Error('Beschädigte Dateidaten.');ids.add(f.id);total+=f.size;}if(total>MAX_TOTAL||s.deleted.some(id=>typeof id!=='string'||id.length>100||ids.has(id)))throw Error('Tresor überschreitet das Limit oder enthält widersprüchliche Daten.');return s;}
+function validateState(s){if(!s||s.schema!==1||!Array.isArray(s.files)||!Array.isArray(s.folders)||!Array.isArray(s.deleted)||s.files.length>10000||s.folders.length>2000||s.deleted.length>50000)throw Error('Unbekannter oder beschädigter Tresor.');let total=0;const ids=new Set(),folders=new Set();for(const f of s.folders){if(typeof f.id!=='string'||ids.has(f.id)||typeof f.name!=='string'||f.name.length>180||typeof f.updated!=='number'||!(f.parent===null||typeof f.parent==='string'))throw Error('Beschädigte Ordnerdaten.');ids.add(f.id);folders.add(f.id);}for(const f of s.folders){let p=f.parent,seen=new Set([f.id]);while(p!==null){if(seen.has(p)||!folders.has(p))throw Error('Ungültige Ordnerstruktur.');seen.add(p);p=s.folders.find(x=>x.id===p).parent;}}for(const f of s.files){if(typeof f.id!=='string'||ids.has(f.id)||typeof f.name!=='string'||f.name.length>180||typeof f.data!=='string'||!Number.isSafeInteger(f.size)||f.size<0||f.size>MAX_FILE||f.data.length!==4*Math.ceil(f.size/3)||!(f.folder===null||folders.has(f.folder))||typeof f.updated!=='number'||typeof f.created!=='number'||typeof f.mime!=='string'||f.mime.length>100)throw Error('Beschädigte Dateidaten.');if(isNotebookRecord(f))validateNotebookRecord(f);ids.add(f.id);total+=f.size;}if(total>MAX_TOTAL||s.deleted.some(id=>typeof id!=='string'||id.length>100||ids.has(id)))throw Error('Tresor überschreitet das Limit oder enthält widersprüchliche Daten.');return s;}
 async function openEnvelope(e,key,which){envelopeCheck(e,which);let raw;try{raw=new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(e.iv),additionalData:aad(e),tagLength:128},key,unb64(e.data)));return validateState(JSON.parse(dec.decode(raw)));}catch{throw Error('Passwort falsch oder Sicherungsdatei beschädigt.');}finally{raw?.fill(0);}}
 function initial(which){return {schema:1,files:[],folders:DEFAULTS[which].map((name,i)=>({id:which+'-default-'+i,name,parent:null,updated:0})),deleted:[],lastBackup:null};}
 function getDb(){return new Promise((resolve,reject)=>{const r=indexedDB.open('LOCKBOX-v1',1);r.onupgradeneeded=()=>r.result.createObjectStore('vaults');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(Error('Lokaler Speicher nicht verfügbar.'));r.onblocked=()=>reject(Error('Bitte alle anderen LOCKBOX-Fenster schließen.'));});}
@@ -44,8 +71,8 @@ function lock(){epoch++;clearPreview();stopLan();closeModal();credentialKey=null
 function enter(which){clearPreview();scope=which;folder=null;search='';searchOpen=false;selected=null;view='files';render();window.scrollTo(0,0);}
 function home(){if(!session)return;clearPreview();scope=null;folder=null;search='';searchOpen=false;selected=null;view='home';render();window.scrollTo(0,0);}
 function goFolder(id){folder=id||null;search='';searchOpen=false;selected=null;clearPreview();view='files';render();window.scrollTo(0,0);}
-function topButtons(){const show=!!session;$('#settings').hidden=!show;$('#lock').hidden=!show;$('#switch-scope').hidden=!(show&&scope);$('#overview-nav').hidden=!(show&&scope&&(view==='doc'||(view==='files'&&(folder||searchOpen))));}
-function render(){topButtons();clearPreview();app.classList.remove('pdf-document');document.body.classList.remove('pdf-view');if(!session){renderLogin();return;}if(view==='home'){app.innerHTML='<section class="hero"><img src="icon-192.png" alt=""><h1>LOCK<span class="accent">BOX</span></h1><p>Persönlich. Sicher. Lokal.</p></section><div class="scope-grid">'+SCOPES.map(k=>'<button class="scope-tile" data-act="enter" data-id="'+k+'">'+icon(k==='privat'?'home':'users')+'<span>'+LABEL[k]+'</span><small>'+session[k].state.files.length+' Dateien</small></button>').join('')+'</div><div class="actions centered">'+btn('backup','Datensicherung','backup')+btn('sync','Datenabgleich','sync')+'</div>';return;}if(view==='files')return renderFiles();if(view==='doc')return renderDoc();if(view==='settings')return renderSettings();}
+function topButtons(){const show=!!session;$('#settings').hidden=!show;$('#lock').hidden=!show;$('#switch-scope').hidden=!(show&&scope);$('#overview-nav').hidden=!(show&&scope&&(view==='doc'||view==='notebook'||(view==='files'&&(folder||searchOpen))));}
+function render(){topButtons();clearPreview();app.classList.remove('pdf-document');document.body.classList.remove('pdf-view');if(!session){renderLogin();return;}if(view==='home'){app.innerHTML='<section class="hero"><img src="icon-192.png" alt=""><h1>LOCK<span class="accent">BOX</span></h1><p>Persönlich. Sicher. Lokal.</p></section><div class="scope-grid">'+SCOPES.map(k=>'<button class="scope-tile" data-act="enter" data-id="'+k+'">'+icon(k==='privat'?'home':'users')+'<span>'+LABEL[k]+'</span><small>'+session[k].state.files.filter(f=>!isNotebookRecord(f)).length+' Dateien</small></button>').join('')+'</div><div class="actions centered">'+btn('backup','Datensicherung','backup')+btn('sync','Synchronisieren','sync','primary')+'</div>';return;}if(view==='files')return renderFiles();if(view==='notebook')return renderNotebook();if(view==='doc')return renderDoc();if(view==='settings')return renderSettings();}
 function renderLogin(){app.innerHTML='<section class="center panel"><img src="icon-192.png" class="logo-large" alt=""><h1>'+(stored?'Anmelden':'LOCKBOX einrichten')+'</h1><p class="subtitle">'+(stored?'Deine geschützte Dokumentenablage':'Ein Passwort für beide getrennten Bereiche.')+'</p><form id="loginform"><label for="pw">Passwort</label><input id="pw" type="password" autocomplete="'+(stored?'current-password':'new-password')+'" required '+(!stored?'minlength="12"':'')+'>'+(!stored?'<label for="pw2">Passwort wiederholen</label><input id="pw2" type="password" minlength="12" autocomplete="new-password" required><p class="hint">Mindestens 12 Zeichen, möglichst eine lange einzigartige Passphrase. Ohne Passwort ist keine Wiederherstellung möglich.</p>':'')+'<button class="primary wide" type="submit">'+(stored?'Anmelden':'Tresore erstellen')+'</button><p class="error" id="login-error"></p></form></section>';$('#loginform').addEventListener('submit',login);}
 async function login(ev){ev.preventDefault();if(busy)return;const pw=$('#pw').value,field=$('#login-error');if(!stored&&(pw.length<12||pw!==$('#pw2').value)){field.textContent='Die Passwörter stimmen nicht überein oder sind zu kurz.';return;}busy=true;const button=ev.target.querySelector('button');button.disabled=true;field.textContent='Tresore werden '+(stored?'entschlüsselt …':'verschlüsselt …');const gen=epoch;try{const existing=await readAll(),out={},updates={},base=await passwordKey(pw);if(!!existing.privat!==!!existing.versammlung)throw Error('Ein Tresor fehlt. Bitte nicht neu einrichten; Sicherung prüfen.');for(const k of SCOPES){let e=existing[k];const salt=e?e.salt:b64(random(16));const key=await deriveVaultKey(base,salt);const state=e?await openEnvelope(e,key,k):initial(k);if(!e){e=await seal(k,state,key,salt);updates[k]=e;}out[k]={key,e,state};}if(Object.keys(updates).length)await persist(updates,{privat:null,versammlung:null});stored=true;if(gen!==epoch)return;session=out;credentialKey=base;activity=time();view='home';scope=null;folder=null;render();navigator.storage?.persist?.().catch(()=>{});}catch(e){field.textContent=e.message;}finally{busy=false;button.disabled=false;}}
 function folderPath(id,s=st()){const result=[];let cursor=id;while(cursor){const f=s.folders.find(x=>x.id===cursor);if(!f)break;result.unshift(f);cursor=f.parent;}return result;}
@@ -66,10 +93,12 @@ function renderFiles(){
   const results=$('#results'), field=$('#search'), toggle=$('#search-toggle'), panel=$('#search-panel');
   function draw(){
     const query=search.trim().toLocaleLowerCase('de');
-    const fs=st().files.filter(f=>query?f.name.toLocaleLowerCase('de').includes(query):f.folder===folder).sort(newestFirst);
+    const fs=st().files.filter(f=>!isNotebookRecord(f)&&(query?f.name.toLocaleLowerCase('de').includes(query):f.folder===folder)).sort(newestFirst);
     const controls=$('#folder-controls');if(controls)controls.hidden=!!query;
-    results.innerHTML=(!query&&folders.length?'<div class="folders">'+folders.map(f=>{
-      const count=s.files.filter(x=>x.folder===f.id).length;
+    const noteCount=s.files.filter(x=>isNotebookRecord(x)&&x.kind==='lockbox-task'&&!x.done).length;
+    const notebook=folder===null?'<button class="folder-tile notebook-tile" data-act="notebook">'+icon('notebook')+'<span>Notizbuch</span><span class="count">'+(noteCount===1?'1 offene Aufgabe':noteCount+' offene Aufgaben')+'</span></button>':'';
+    results.innerHTML=(!query&&(folders.length||notebook)?'<div class="folders">'+notebook+folders.map(f=>{
+      const count=s.files.filter(x=>!isNotebookRecord(x)&&x.folder===f.id).length;
       return '<button class="folder-tile" data-act="folder" data-id="'+esc(f.id)+'">'+icon('folder')+'<span>'+esc(f.name)+'</span><span class="count">'+count+(count===1?' Datei':' Dateien')+'</span></button>';
     }).join('')+'</div>':'')+'<h2>'+(query?'Suchergebnisse':'Dateien')+'</h2>'+
     (fs.length?'<div class="list">'+fs.map(f=>{
@@ -89,6 +118,71 @@ function renderFiles(){
   field.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();showSearch(false);}});
   $('#pick').addEventListener('change',e=>importFiles([...e.target.files]));
   draw();
+}
+function renderNotebook(){
+  const entries=st().files.filter(isNotebookRecord).sort((a,b)=>b.updated-a.updated||b.created-a.created||a.id.localeCompare(b.id));
+  const pending=entries.filter(f=>f.kind==='lockbox-task'&&!f.done);
+  const completed=entries.filter(f=>f.kind==='lockbox-task'&&f.done);
+  const notes=entries.filter(f=>f.kind==='lockbox-note');
+  function row(f){
+    const task=f.kind==='lockbox-task',id=esc(f.id);
+    return '<article class="notebook-entry'+(f.done?' notebook-done':'')+'">'+
+      (task?'<button type="button" class="notebook-check" role="checkbox" aria-label="'+esc(notebookText(f))+'" aria-checked="'+f.done+'" data-act="note-toggle" data-id="'+id+'">'+(f.done?icon('check'):'')+'</button>':'')+
+      '<button class="notebook-text" type="button" data-act="note-edit" data-id="'+id+'" aria-label="'+(task?'Aufgabe':'Notiz')+' bearbeiten"><span>'+esc(notebookText(f))+'</span></button>'+
+      '<button type="button" class="ghost notebook-delete" data-act="note-delete" data-id="'+id+'" title="Löschen" aria-label="'+(task?'Aufgabe':'Notiz')+' löschen">'+icon('trash')+'</button></article>';
+  }
+  function section(title,list,empty){
+    return '<section class="notebook-section"><h2>'+esc(title)+'</h2>'+
+      (list.length?'<div class="notebook-list">'+list.map(row).join('')+'</div>':'<div class="empty">'+esc(empty)+'</div>')+'</section>';
+  }
+  app.innerHTML='<div class="titlebar"><h1>'+LABEL[scope]+'</h1></div><div class="crumbs"><button data-act="overview">Ablage</button> / <span>Notizbuch</span></div>'+
+    '<div class="notebook-heading"><h2>'+icon('notebook')+' Notizbuch</h2><div class="notebook-add">'+
+    btn('note-add','Neue Notiz','','ghost','lockbox-note')+btn('note-add','Neue Aufgabe','','primary','lockbox-task')+'</div></div>'+
+    section('Offene Aufgaben ('+pending.length+')',pending,'Keine offenen Aufgaben.')+
+    section('Notizen ('+notes.length+')',notes,'Noch keine Notizen.')+
+    (completed.length?section('Erledigt ('+completed.length+')',completed,''):'');
+}
+function openNotebookEditor(kind,entry=null){
+  const task=kind==='lockbox-task';
+  openDialog('<h2>'+(entry?(task?'Aufgabe bearbeiten':'Notiz bearbeiten'):(task?'Neue Aufgabe':'Neue Notiz'))+'</h2>'+
+    '<label for="notebook-input">'+(task?'Aufgabe':'Notiz')+'</label><textarea id="notebook-input" rows="6" maxlength="'+NOTE_LIMIT+'" spellcheck="false" autocorrect="off" autocomplete="off" placeholder="'+(task?'Was möchtest du erledigen?':'Deine Notiz …')+'">'+(entry?esc(notebookText(entry)):'')+'</textarea>'+
+    '<p class="error" id="notebook-error" role="alert"></p><div class="actions">'+btn('closemodal','Abbrechen','','ghost')+btn('note-save','Speichern','','primary',entry?.id||kind)+'</div>');
+  $('#notebook-input').focus();
+}
+async function handleNotebook(action,id){
+  if(!scope||!session)return;
+  if(action==='notebook'){folder=null;search='';searchOpen=false;selected=null;view='notebook';render();window.scrollTo(0,0);return;}
+  if(view!=='notebook')return;
+  const entry=st().files.find(f=>f.id===id&&isNotebookRecord(f));
+  if(action==='note-add'&&(id==='lockbox-note'||id==='lockbox-task')){openNotebookEditor(id);return;}
+  if(action==='note-edit'&&entry){openNotebookEditor(entry.kind,entry);return;}
+  if(action==='note-delete'&&entry){
+    openDialog('<h2>'+(entry.kind==='lockbox-task'?'Aufgabe':'Notiz')+' löschen?</h2><p>Dieser Eintrag wird aus deinem Notizbuch entfernt.</p><div class="actions">'+btn('closemodal','Abbrechen','','ghost')+btn('note-delete-confirm','Löschen','','danger',id)+'</div>');return;
+  }
+  const which=scope,ref=session;
+  let next;
+  if(action==='note-save'){
+    const field=$('#notebook-input'),status=$('#notebook-error');
+    if(!modal.open||!field||!status)return;
+    const kind=entry?.kind||id;
+    try{
+      const record=makeNotebookRecord(kind,field.value,entry?.done,entry);
+      next=changeNotebook(st(),entry?.id,record);
+      await save(which,next);
+    }catch(error){if(session===ref&&modal.open)status.textContent=error.message;return;}
+    if(session===ref&&scope===which&&view==='notebook'){closeModal();render();notify('Eintrag gespeichert.');}
+    return;
+  }
+  if(action==='note-toggle'&&entry?.kind==='lockbox-task'){
+    next=changeNotebook(st(),entry.id,makeNotebookRecord(entry.kind,notebookText(entry),!entry.done,entry));
+  }else if(action==='note-delete-confirm'&&entry&&modal.open){
+    next=changeNotebook(st(),entry.id,null);
+  }else return;
+  await save(which,next);
+  if(session===ref&&scope===which&&view==='notebook'){
+    if(action==='note-delete-confirm'){closeModal();notify('Eintrag gelöscht.');}
+    render();
+  }
 }
 function actualMime(f){const data=unb64(f.data.slice(0,Math.min(f.data.length,64)));const head=String.fromCharCode(...data);if(head.startsWith('%PDF-'))return'application/pdf';if(data[0]===137&&head.slice(1,4)==='PNG')return'image/png';if(data[0]===255&&data[1]===216&&data[2]===255)return'image/jpeg';if(head.startsWith('GIF87a')||head.startsWith('GIF89a'))return'image/gif';if(head.startsWith('RIFF')&&head.slice(8,12)==='WEBP')return'image/webp';if(/\.(txt|csv)$/i.test(f.name))return'text/plain';return'application/octet-stream';}
 function blobFor(f){return new Blob([unb64(f.data)],{type:actualMime(f)});}
@@ -227,7 +321,7 @@ function emailDoc(f){
   download(blobFor(f),f.name);
 }
 function renderSettings(){
-  app.innerHTML='<section class="settings-panel"><div class="titlebar"><h1>Einstellungen</h1>'+btn('home','Zurück','','ghost')+'</div><div class="panel"><h2>Datensicherung & Datenabgleich</h2><div class="action-grid">'+btn('backup','Sicherung erstellen','backup')+btn('restore','Sicherung wiederherstellen','download')+btn('sync','Datenabgleich','sync')+'</div></div></section>';
+  app.innerHTML='<section class="settings-panel"><div class="titlebar"><h1>Einstellungen</h1>'+btn('home','Zurück','','ghost')+'</div><div class="panel"><h2>Datensicherung & Datenabgleich</h2><div class="action-grid">'+btn('backup','Sicherung erstellen','backup')+btn('restore','Sicherung wiederherstellen','download')+btn('sync','Synchronisieren','sync','primary')+'</div></div></section>';
 }
 function backupDialog(sync=false,fileSync=false){if(sync&&!fileSync){openDialog('<h2>Datenabgleich</h2><div class="action-grid">'+btn('lan','WLAN-Verbindung','sync','primary')+btn('file-sync','Sicherungsdatei','backup')+'</div><div class="actions">'+btn('closemodal','Schließen','','ghost')+'</div>');return;}openDialog('<h2>'+(sync?'Datenabgleich':'Datensicherung')+'</h2><p>'+(sync?'Exportiere einen verschlüsselten Bereich, übertrage ihn per USB-C oder AirDrop und importiere ihn auf dem anderen Gerät.':'Erstelle eine verschlüsselte Sicherungsdatei. Wähle im Systemdialog einen USB-Stick oder einen lokalen Speicherort.')+'</p><div class="action-grid">'+SCOPES.map(k=>btn('backupone',LABEL[k],'backup','',k)).join('')+'</div><p class="muted">Letzte erzeugte Sicherung: '+SCOPES.map(k=>LABEL[k]+': '+(session[k].state.lastBackup?fmt(session[k].state.lastBackup):'noch keine')).join(' · ')+'</p><div class="actions">'+btn(sync?'mergepick':'restore','Sicherung importieren','','ghost')+btn('closemodal','Schließen','','ghost')+'</div><p class="hint">Sicherungsdateien der beiden Bereiche getrennt aufbewahren. Eine erzeugte Datei ist noch keine bestätigte externe Sicherung.</p>');}
 async function backupOne(which){if(!SCOPES.includes(which)||!session)return;const ref=session,next=structuredClone(ref[which].state);next.lastBackup=time();await save(which,next);if(session!==ref)return;const text=JSON.stringify({format:'LOCKBOX-BACKUP',version:1,vault:ref[which].e});const name='LOCKBOX-'+which+'-'+new Date().toISOString().replace(/[:.]/g,'-')+'.lockbox';const blob=new Blob([text],{type:'application/octet-stream'});closeModal();openDialog('<h2>Verschlüsselte Sicherung</h2><p>'+esc(LABEL[which])+' · '+esc(fsize(blob.size))+'</p><p>Speichere die Datei in „Auf meinem iPhone/iPad“ oder direkt auf einem USB-C-Speicher. Verschlüsselte Sicherungen lassen sich auch per AirDrop übertragen.</p><div id="backup-download"></div><div class="actions">'+btn('closemodal','Schließen','','ghost')+'</div>');const slot=$('#backup-download');const downloadButton=document.createElement('button');downloadButton.className='primary wide';downloadButton.textContent='Sicherung speichern';downloadButton.onclick=()=>download(blob,name);slot.append(downloadButton);const file=new File([blob],name,{type:'application/octet-stream'});if(navigator.canShare?.({files:[file]})){const shareButton=document.createElement('button');shareButton.className='wide';shareButton.textContent='Über Dateien / AirDrop teilen';shareButton.onclick=()=>navigator.share({files:[file],title:name}).catch(e=>{if(e.name!=='AbortError')err(e);});slot.append(shareButton);}}
@@ -273,122 +367,162 @@ async function readBackup(merge){
     if(session!==ref||!status.isConnected)return;
     const which=incoming.which,next=merge?mergeState(ref[which].state,incoming.state):incoming.state;
     closeModal();
-    const confirm=await ask(merge?'Daten zusammenführen':'Tresor ersetzen',LABEL[which]+': '+next.files.length+' Dateien nach '+(merge?'Abgleich':'Wiederherstellung')+'. '+(merge?'':'Der bisherige Bereich wird überschrieben. Hast du ihn zuvor gesichert?'),merge?'Abgleichen':'Ersetzen');
+    const confirm=await ask(merge?'Daten zusammenführen':'Tresor ersetzen',LABEL[which]+': '+next.files.filter(f=>!isNotebookRecord(f)).length+' Dateien und '+next.files.filter(isNotebookRecord).length+' Notizbucheinträge nach '+(merge?'Abgleich':'Wiederherstellung')+'. '+(merge?'':'Der bisherige Bereich wird überschrieben. Hast du ihn zuvor gesichert?'),merge?'Abgleichen':'Ersetzen');
     if(!confirm||session!==ref)return;
     await save(which,next);home();notify(LABEL[which]+': '+(merge?'Daten abgeglichen.':'Sicherung wiederhergestellt.'));
   }catch(e){if(status.isConnected)status.textContent=e.message;else err(e);}
 }
 function stopLan(){
   if(!lanController)return;
-  const controller=lanController;lanController=null;
-  controller.peer?.close();controller.base=null;controller.ref=null;
+  const c=lanController;lanController=null;
+  clearInterval(c.qrTimer);clearTimeout(c.finishTimer);
+  c.scanner?.stop();c.peer?.close();c.base=null;c.ref=null;
+  modal.classList.remove('qr-dialog');
 }
 function showLanDialog(){
   stopLan();
-  if(typeof RTCPeerConnection!=='function'){
-    openDialog('<h2>WLAN-Verbindung</h2><p>Dieser Browser unterstützt keine direkte Geräteverbindung. Bitte den Datenabgleich per Sicherungsdatei verwenden.</p><div class="actions">'+btn('closemodal','Schließen','','ghost')+'</div>');
+  if(!session||!credentialKey)return;
+  if(typeof RTCPeerConnection!=='function'||!navigator.mediaDevices?.getUserMedia||typeof LockboxQR==='undefined'){
+    openDialog('<h2>Synchronisieren</h2><p>Die WLAN-Kopplung ist in diesem Browser nicht verfügbar.</p><div class="actions">'+btn('file-sync','Sicherungsdatei','backup')+btn('closemodal','Schließen','','ghost')+'</div>');
     return;
   }
-  openDialog('<h2>WLAN-Datenabgleich</h2><p class="pair-note">Beide Geräte müssen im selben WLAN sein.</p><label for="lan-scope">Bereich</label><select id="lan-scope">'+SCOPES.map(k=>'<option value="'+k+'">'+LABEL[k]+'</option>').join('')+'</select><div class="pair-actions"><button id="lan-offer" class="primary">Verbindung erstellen</button><button id="lan-answer">Verbindung annehmen</button></div><div id="lan-pair"></div><div id="lan-verify" hidden><label>Sicherheitscode auf beiden Geräten vergleichen</label><div class="pair-code" id="lan-code"></div><button id="lan-confirm" class="primary wide" disabled>Code stimmt – Abgleich starten</button></div><p id="lan-status" class="wlan-progress" role="status"></p><div class="actions">'+btn('closemodal','Schließen','','ghost')+'</div>');
-  const controller={peer:null,ref:session,base:credentialKey,active:true};
-  lanController=controller;
-  const alive=()=>lanController===controller&&session===controller.ref&&modal.open;
+  modal.classList.add('qr-dialog');
+  openDialog('<h2>Synchronisieren</h2><p id="lan-instruction">Beide Geräte im selben WLAN öffnen. Scanne zuerst mit dem iPhone den QR-Code des iPad.</p><div class="qr-grid" id="lan-grid"><section class="qr-box" id="qr-display"><h3>Mein QR-Code</h3><div class="qr-placeholder"><canvas id="lan-qr" hidden aria-label="QR-Verbindungscode"></canvas><span id="qr-loading">Wird vorbereitet …</span></div><small id="qr-part" class="muted"></small></section><section class="qr-box" id="qr-camera"><h3>QR-Code scannen</h3><video id="lan-video" muted autoplay playsinline></video><p class="hint" id="camera-hint" hidden></p><button id="camera-retry" class="ghost" hidden>Kamera erneut öffnen</button></section></div><p id="lan-status" class="wlan-progress" role="status">WLAN-Verbindung wird vorbereitet …</p><div class="actions">'+btn('file-sync','Sicherungsdatei','','ghost')+btn('closemodal','Schließen','','ghost')+'</div>');
+  const c={ref:session,base:credentialKey,peer:null,scanner:null,phase:'offer',qrTimer:null,finishTimer:null};
+  lanController=c;
+  const alive=()=>lanController===c&&session===c.ref&&modal.open;
   const status=msg=>{if(alive())$('#lan-status').textContent=msg;};
-  const hideChoice=()=>{for(const id of ['lan-scope','lan-offer','lan-answer'])$('#'+id).disabled=true;};
-  const pairArea=$('#lan-pair');
-  function button(label,fn,primary=false){
-    const b=document.createElement('button');b.type='button';b.textContent=label;b.className=(primary?'primary ':'')+'wide';
-    b.onclick=fn;return b;
+  function stopVisuals(){
+    clearInterval(c.qrTimer);c.scanner?.stop();
+    if(alive())$('#lan-grid').hidden=true;
   }
-  function showFile(text,type){
+  function failure(message,localDone=false){
     if(!alive())return;
-    const name=type==='offer'?'LOCKBOX-Verbindung.json':'LOCKBOX-Antwort.json';
-    const file=new File([text],name,{type:'application/json'});
-    pairArea.append(button(type==='offer'?'Verbindungsdatei speichern':'Antwortdatei speichern',()=>download(file,name)));
-    if(navigator.canShare?.({files:[file]}))pairArea.append(button('Kopplungsdatei per AirDrop teilen',()=>navigator.share({files:[file],title:name}).catch(e=>{if(e.name!=='AbortError')status(e.message);}),true));
+    c.phase='failed';stopVisuals();
+    $('#lan-instruction').hidden=true;
+    status(message+(localDone?' Die lokalen Daten wurden bereits gespeichert. Bitte erneut synchronisieren.':''));
+    c.peer?.close();
   }
-  function pickPair(label,onFile){
-    const field=document.createElement('input');field.type='file';field.accept='.json,application/json';field.hidden=true;
-    const pick=button(label,()=>field.click(),true);
-    field.onchange=async()=>{
-      const f=field.files[0];if(!f||!alive())return;
-      pick.disabled=true;
-      try{if(f.size>30000)throw Error('Kopplungsdatei ungültig.');await onFile(await f.text());}
-      catch(e){if(alive()){status(e.message);controller.peer?.close();$('#lan-confirm').disabled=true;}}
-      finally{if(alive())pick.disabled=false;}
+  async function showQr(text,peer){
+    const frames=await LockboxQR.encode(text);
+    if(!alive()||peer!==c.peer||!['offer','answer'].includes(c.phase))return;
+    clearInterval(c.qrTimer);let index=0;
+    const canvas=$('#lan-qr');
+    const draw=()=>{
+      if(!alive()||peer!==c.peer)return;
+      LockboxQR.draw(canvas,frames[index]);canvas.hidden=false;$('#qr-loading').hidden=true;
+      $('#qr-part').textContent=frames.length>1?'QR-Code '+(index+1)+' / '+frames.length:'';
+      index=(index+1)%frames.length;
     };
-    pairArea.append(pick,field);
+    draw();if(frames.length>1)c.qrTimer=setInterval(draw,800);
   }
   function makePeer(){
-    const which=$('#lan-scope').value;
-    if(!SCOPES.includes(which)||!alive())throw Error('Bereich wählen.');
-    hideChoice();
-    const peer=new LockboxLAN.Peer(which,{
-      status,
-      code:(code,connected)=>{
-        if(!alive()||!code)return;
-        $('#lan-code').textContent=code.slice(0,4)+' '+code.slice(4);
-        $('#lan-verify').hidden=false;
-        $('#lan-confirm').disabled=!connected||peer.confirmed;
+    const snapshot=Object.fromEntries(SCOPES.map(k=>[k,c.ref[k]]));
+    const unchanged=()=>alive()&&SCOPES.every(k=>c.ref[k]===snapshot[k]);
+    const peer=new LockboxLAN.Peer('both',{
+      status(msg){
+        if(!alive()||c.peer!==peer)return;
+        if(msg==='Geräte werden geprüft …'){
+          c.phase='transfer';stopVisuals();$('#lan-instruction').hidden=true;
+        }
+        status(msg);
       },
-      payload:()=>{
-        if(!alive())throw Error('LOCKBOX ist gesperrt.');
-        return JSON.stringify({format:'LOCKBOX-BACKUP',version:1,vault:controller.ref[which].e});
+      payload(){
+        if(!unchanged())throw Error('Daten wurden geändert. Bitte erneut synchronisieren.');
+        return JSON.stringify({format:'LOCKBOX-SYNC',version:2,vaults:Object.fromEntries(SCOPES.map(k=>[k,snapshot[k].e]))});
       },
-      prepare:async text=>{
-        if(!alive())throw Error('LOCKBOX ist gesperrt.');
-        const incoming=await decodeBackup(JSON.parse(text),controller.base);
-        if(!alive()||incoming.which!==which)throw Error('Die Sicherung gehört zu einem anderen Bereich.');
-        return mergeState(controller.ref[which].state,incoming.state);
+      async prepare(text){
+        if(!unchanged())throw Error('Daten wurden geändert. Bitte erneut synchronisieren.');
+        const incoming=JSON.parse(text),states={};
+        if(incoming?.format!=='LOCKBOX-SYNC'||incoming.version!==2)throw Error('Ungültiger Datenabgleich.');
+        for(const k of SCOPES){
+          const remote=await decodeBackup({format:'LOCKBOX-BACKUP',version:1,vault:incoming.vaults?.[k]},c.base);
+          if(remote.which!==k)throw Error('Die Bereiche stimmen nicht überein.');
+          const local=snapshot[k].state;
+          const existing=new Map(local.files.map(f=>[f.id,f.data]));
+          if(remote.state.files.some(f=>existing.has(f.id)&&existing.get(f.id)!==f.data))throw Error('Unterschiedliche Originaldateien mit gleicher Kennung. Bitte Sicherungsdateien abgleichen.');
+          if(k==='versammlung'&&remote.state.files.some(f=>/(^|[^a-z0-9])s[\s_-]*21([^0-9]|$)/i.test(f.name)))throw Error('S-21-Dateien bleiben außerhalb von LOCKBOX.');
+          states[k]=peer.role==='offer'?mergeState(local,remote.state):mergeState(remote.state,local);
+          states[k].lastBackup=local.lastBackup;
+        }
+        if(!unchanged())throw Error('Daten wurden geändert. Bitte erneut synchronisieren.');
+        return states;
       },
-      commit:async next=>{
-        if(!alive())throw Error('LOCKBOX ist gesperrt.');
-        await save(which,next);
+      async commit(states){
+        if(!unchanged())throw Error('Daten wurden geändert. Bitte erneut synchronisieren.');
+        const updates={},expected={};
+        for(const k of SCOPES){
+          updates[k]=await seal(k,states[k],snapshot[k].key,snapshot[k].e.salt);
+          expected[k]=snapshot[k].e.rev;
+        }
+        if(!unchanged())throw Error('Daten wurden geändert. Bitte erneut synchronisieren.');
+        const ref=c.ref;
+        await persist(updates,expected);
+        if(session===ref)for(const k of SCOPES)ref[k]={key:snapshot[k].key,e:updates[k],state:states[k]};
       },
-      done:()=>{if(alive()){render();notify(LABEL[which]+': Datenabgleich abgeschlossen.');}},
-      error:(message,localDone)=>{
-        status(message+(localDone?' Der lokale Bereich wurde bereits gespeichert. Bitte beide Geräte prüfen.':''));
-        if(alive())$('#lan-confirm').disabled=true;
-      }
-    });
-    controller.peer=peer;
-    return peer;
+      done(){
+        if(!alive()||c.peer!==peer)return;
+        c.phase='done';stopVisuals();$('#lan-instruction').hidden=true;
+        render();notify('Privat und Versammlung synchronisiert.');
+        c.finishTimer=setTimeout(()=>{if(alive())closeModal();},1800);
+      },
+      error(message,localDone){if(alive()&&c.peer===peer)failure(message,localDone);}
+    },c.base);
+    c.peer=peer;return peer;
   }
-  $('#lan-offer').onclick=async()=>{
-    if(!alive()||controller.peer)return;
+  async function onCode(text){
+    if(!alive()||c.phase!=='offer')return;
+    let data;
     try{
-      const peer=makePeer();status('Verbindung wird vorbereitet …');
-      const code=await peer.offer();if(!alive())return;
-      status('Verbindungsdatei an das zweite Gerät übertragen und dort „Verbindung annehmen“ wählen.');
-      showFile(code,'offer');
-      pickPair('Antwortdatei auswählen',async text=>{await peer.acceptAnswer(text);if(alive())status('Verbindung wird hergestellt …');});
-    }catch(e){status(e.message);controller.peer?.close();}
-  };
-  $('#lan-answer').onclick=()=>{
-    if(!alive()||controller.peer)return;
-    hideChoice();
-    status('Wähle die Verbindungsdatei vom ersten Gerät.');
-    pickPair('Verbindungsdatei auswählen',async text=>{
-      if(controller.peer)throw Error('Bitte die Kopplung neu starten.');
-      const peer=makePeer();status('Antwort wird vorbereitet …');
-      const reply=await peer.acceptOffer(text);if(!alive())return;
-      pairArea.replaceChildren();showFile(reply,'answer');
-      status('Antwortdatei an das erste Gerät zurückgeben.');
+      const type=JSON.parse(text)?.type;
+      if(!['offer','answer'].includes(type))return;
+      data=LockboxLAN.parsePair(text,type);
+    }catch{return;}
+    const peer=c.peer;
+    if(data.type==='offer'){
+      if(data.id===peer?.offerData?.id)return;
+      c.phase='answer';c.scanner.stop();clearInterval(c.qrTimer);peer?.close();
+      $('#qr-camera').hidden=true;$('#lan-qr').hidden=true;$('#qr-loading').hidden=false;$('#qr-part').textContent='';
+      $('#lan-instruction').textContent='Jetzt mit dem iPad diesen Antwort-QR-Code scannen.';
+      status('Antwort wird vorbereitet …');
+      const reply=makePeer();
+      try{const response=await reply.acceptOffer(text);if(!alive()||c.peer!==reply)return;await showQr(response,reply);if(alive()&&c.phase==='answer')status('Warte auf das iPad …');}
+      catch(e){if(alive()&&c.peer===reply)failure(e.message);}
+    }else{
+      if(!peer?.offerData||data.id!==peer.offerData.id)return;
+      c.phase='connecting';stopVisuals();$('#lan-instruction').hidden=true;
+      status('Verbindung wird hergestellt …');
+      try{await peer.acceptAnswer(text);}catch(e){if(alive()&&c.peer===peer)failure(e.message);}
+    }
+  }
+  function startCamera(){
+    if(!alive()||c.phase!=='offer')return;
+    c.scanner?.stop();$('#camera-hint').hidden=true;$('#camera-retry').hidden=true;
+    c.scanner=new LockboxQR.Scanner($('#lan-video'),onCode,()=>{
+      if(!alive()||c.phase!=='offer')return;
+      $('#camera-hint').textContent='Kamerazugriff nicht verfügbar. Bitte Kamera in Safari erlauben.';
+      $('#camera-hint').hidden=false;$('#camera-retry').hidden=false;
     });
-  };
-  $('#lan-confirm').onclick=()=>{
-    if(!alive()||!controller.peer)return;
-    try{controller.peer.confirm();$('#lan-confirm').disabled=true;}
-    catch(e){status(e.message);}
-  };
+    c.scanner.start();
+  }
+  $('#camera-retry').onclick=startCamera;
+  startCamera();
+  (async()=>{
+    const peer=makePeer();
+    try{const text=await peer.offer();if(!alive()||c.peer!==peer||c.phase!=='offer')return;await showQr(text,peer);if(alive()&&c.phase==='offer')status('Bereit zum Scannen.');}
+    catch(e){if(alive()&&c.peer===peer)failure(e.message);}
+  })().catch(e=>{if(alive())failure(e.message);});
 }
 
-async function handle(a,id){if(a==='closemodal'){closeModal();return;}if(!session)return;if(a==='enter'){if(SCOPES.includes(id))enter(id);return;}if(a==='home'){home();return;}if(a==='folder'){goFolder(id);return;}if(a==='overview'){if(scope)goFolder(null);return;}if(a==='doc'){selected=id;view='doc';render();window.scrollTo(0,0);return;}if(a==='back'){selected=null;view='files';render();window.scrollTo(0,0);return;}if(a==='import'){$('#pick').click();return;}if(a==='backup'){backupDialog();return;}if(a==='sync'){backupDialog(true);return;}if(a==='file-sync'){closeModal();backupDialog(true,true);return;}if(a==='lan'){closeModal();showLanDialog();return;}if(a==='restore'||a==='mergepick'){pickBackup(a==='mergepick');return;}if(a==='backupone'){await backupOne(id);return;}if(a==='restoreconfirm'||a==='mergeconfirm'){await readBackup(a==='mergeconfirm');return;}if(!scope)return;
+async function handle(a,id){if(a==='closemodal'){closeModal();return;}if(!session)return;if(a==='enter'){if(SCOPES.includes(id))enter(id);return;}if(a==='home'){home();return;}if(a==='folder'){goFolder(id);return;}if(a==='overview'){if(scope)goFolder(null);return;}if(a==='notebook'||a.startsWith('note-')){await handleNotebook(a,id);return;}if(a==='doc'){if(!scope||!st().files.some(f=>f.id===id&&!isNotebookRecord(f)))return;selected=id;view='doc';render();window.scrollTo(0,0);return;}if(a==='back'){selected=null;view='files';render();window.scrollTo(0,0);return;}if(a==='import'){$('#pick').click();return;}if(a==='backup'){backupDialog();return;}if(a==='sync'){showLanDialog();return;}if(a==='file-sync'){closeModal();backupDialog(true,true);return;}if(a==='lan'){closeModal();showLanDialog();return;}if(a==='restore'||a==='mergepick'){pickBackup(a==='mergepick');return;}if(a==='backupone'){await backupOne(id);return;}if(a==='restoreconfirm'||a==='mergeconfirm'){await readBackup(a==='mergeconfirm');return;}if(!scope)return;
 const which=scope,ref=session,f=st().files.find(x=>x.id===selected);if(a==='email'&&f){emailDoc(f);return;}if(a==='share'&&f&&which==='privat'){shareFile(f);return;}if(a==='export'&&f){exportDoc(f);return;}if(a==='plainexport'&&f){closeModal();download(blobFor(f),f.name);return;}if(a==='print'&&f){if(which==='versammlung'&&!await ask('Vertrauliche Unterlagen drucken','Nur an einem berechtigten Drucker ausgeben. Ausdrucke sofort entnehmen.','Drucken'))return;if(session===ref)printFile(f);return;}
 const next=structuredClone(st());if(a==='newfolder'){const name=await nameAsk('Neuer Ordner');if(name===null)return;next.folders.push({id:uid(),name:validName(name),parent:folder,updated:time()});}else if(a==='renamefolder'){const target=next.folders.find(x=>x.id===folder);if(!target)return;const name=await nameAsk('Ordner umbenennen',target.name);if(name===null)return;target.name=validName(name);target.updated=time();}else if(a==='deletefolder'){if(next.folders.some(x=>x.parent===folder)||next.files.some(x=>x.folder===folder))throw Error('Bitte zuerst alle Dateien und Unterordner verschieben oder löschen.');const target=next.folders.find(x=>x.id===folder);if(!target||!await ask('Ordner löschen','Der leere Ordner wird entfernt.','Löschen'))return;next.deleted.push(folder);next.folders=next.folders.filter(x=>x.id!==folder);folder=target.parent;}else if(a==='rename'&&f){const name=await nameAsk('Datei umbenennen',f.name);if(name===null)return;const target=next.files.find(x=>x.id===f.id);target.name=validName(name);if(which==='versammlung'&&/(^|[^a-z0-9])s[\s_-]*21([^0-9]|$)/i.test(target.name))throw Error('S-21-Dateien bleiben außerhalb von LOCKBOX.');target.updated=time();}else if(a==='move'&&f){const opts=['<option value="">Ablage</option>',...next.folders.map(x=>'<option value="'+esc(x.id)+'" '+(x.id===f.folder?'selected':'')+'>'+esc(folderPath(x.id,next).map(y=>y.name).join(' / '))+'</option>')].join('');const dest=await ask('Datei verschieben','Zielordner auswählen.','Verschieben','<select id="dialog-input" aria-label="Zielordner">'+opts+'</select>');if(dest===null)return;const target=next.files.find(x=>x.id===f.id);target.folder=dest||null;target.updated=time();folder=dest||null;}else if(a==='delete'&&f){if(!await ask('Datei löschen','Die Datei wird aus diesem Tresor gelöscht. Ältere externe Sicherungen können sie weiterhin enthalten.','Endgültig löschen'))return;next.deleted.push(f.id);next.files=next.files.filter(x=>x.id!==f.id);selected=null;view='files';}else{return;}
 if(session!==ref)return;await save(which,next);if(session===ref){render();notify('Änderung gespeichert.');}}
 document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]');if(!b)return;activity=time();if(b.dataset.act==='closemodal'){closeModal();return;}if(busy)return;busy=true;try{await handle(b.dataset.act,b.dataset.id||'');}catch(e){err(e);}finally{busy=false;}});
 $('#home').onclick=home;$('#switch-scope').onclick=()=>{if(!busy)home();};$('#lock').onclick=lock;$('#settings').onclick=()=>{if(session){view='settings';render();}};
+const privacyDialog=$('#privacy-dialog');
+$('#privacy-open').onclick=()=>{if(!privacyDialog.open){privacyDialog.showModal();privacyDialog.scrollTop=0;}};
+$('#privacy-close').onclick=()=>privacyDialog.close();
 for(const name of ['pointerdown','keydown','touchstart'])document.addEventListener(name,()=>{if(session&&time()-activity>=IDLE)lock();activity=time();},{passive:true});
 setInterval(()=>{if(session&&time()-activity>=IDLE)lock();},1000);
 document.addEventListener('visibilitychange',()=>{if(document.hidden){app.classList.add('locked-cover');}else{if(session&&time()-activity>=IDLE)lock();app.classList.remove('locked-cover');}});

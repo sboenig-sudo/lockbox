@@ -73,3 +73,93 @@ header{flex-wrap:wrap}
   .scope-switch .svg-icon{width:23px;height:23px}
 
 }
+
+/* Optical pairing and local data exchange */
+dialog.qr-dialog{max-width:min(94vw,760px);max-height:92dvh}
+.qr-dialog h2{margin-top:0}
+.qr-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.qr-grid[hidden],.qr-box[hidden],.qr-box [hidden],#lan-instruction[hidden]{display:none}
+.qr-box{min-width:0;background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:12px;text-align:center}
+.qr-box h3{margin:0 0 10px;font-size:15px}
+.qr-placeholder{aspect-ratio:1;display:grid;place-items:center;max-width:320px;margin:auto}
+#lan-qr{width:100%;height:auto;display:block;image-rendering:pixelated;background:#fff}
+#lan-video{width:100%;aspect-ratio:1;object-fit:cover;background:#111;border-radius:6px;max-width:320px}
+.qr-box small{display:block;min-height:1.5em;margin-top:4px}
+.qr-dialog .wlan-progress{min-height:1.5em}
+@media(max-width:600px){
+  dialog.qr-dialog{padding:16px}
+  .qr-grid{gap:8px;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .qr-box{padding:6px}
+  .qr-box h3{font-size:13px}
+  .qr-grid:has(#qr-camera[hidden]){grid-template-columns:1fr}
+  .qr-dialog .actions{gap:8px}
+}
+
+/* Privacy information, available independently of a vault session. */
+footer{justify-content:space-between;padding:6px max(20px,env(safe-area-inset-right)) max(6px,env(safe-area-inset-bottom)) max(20px,env(safe-area-inset-left))}
+.footer-status{display:flex;align-items:center;gap:8px}
+.footer-status .statusdot{flex:none}
+.privacy-button{margin-left:auto;min-height:44px;padding:8px 0 8px 12px;border:0;background:transparent;color:var(--muted);font-size:12px;font-weight:500;white-space:nowrap;line-height:1.4}
+.privacy-button:hover,.privacy-button:focus-visible{color:var(--text);text-decoration:underline;text-underline-offset:3px}
+dialog.privacy-dialog{width:calc(100% - 32px);max-width:780px;max-height:min(90dvh,880px);padding:0;overscroll-behavior:contain}
+.privacy-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;position:sticky;top:0;z-index:1;background:var(--surface);padding:18px 26px;border-bottom:1px solid var(--line)}
+.privacy-heading h2{margin:0;font-size:24px;line-height:1.25}
+.privacy-heading button{flex:none;font-size:14px;min-height:44px}
+.privacy-body{padding:24px 26px 28px;font-size:15px;line-height:1.65;overflow-wrap:anywhere}
+.privacy-intro{padding-bottom:20px;margin-bottom:20px;border-bottom:1px solid var(--line);font-size:16px}
+.privacy-topics{margin:0;padding:0 0 0 25px}
+.privacy-topics li{padding-left:6px;margin-bottom:22px}
+.privacy-topics li::marker{font-weight:700;color:var(--accent)}
+.privacy-topics h3{margin:0 0 8px;font-size:17px;line-height:1.4;color:var(--accent)}
+.privacy-topics p{margin:0 0 8px;color:#d7dce2}
+.privacy-technical{border:1px solid var(--line);border-radius:11px;background:var(--bg);padding:14px 16px}
+.privacy-technical summary{min-height:44px;cursor:pointer;font-weight:600;line-height:1.45;padding:10px 0;color:var(--accent)}
+.privacy-technical summary::marker{color:var(--accent)}
+.privacy-technical summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
+.privacy-technical dl{margin:8px 0}
+.privacy-technical dt{font-weight:700;margin:16px 0 4px;color:var(--accent)}
+.privacy-technical dd{margin:0;color:#d7dce2}
+.privacy-technical code{font-size:.92em}
+.privacy-sources{font-size:13px;color:var(--muted);margin:18px 0 0}
+.privacy-sources a{color:var(--accent);text-underline-offset:3px}
+@media(max-width:600px){
+  footer{padding-left:max(14px,env(safe-area-inset-left));padding-right:max(14px,env(safe-area-inset-right))}
+  dialog.privacy-dialog{width:calc(100% - 20px);max-height:90dvh;border-radius:14px}
+  .privacy-heading{padding:12px 16px;gap:8px}
+  .privacy-heading h2{font-size:21px}
+  .privacy-heading button{padding:8px 12px}
+  .privacy-body{padding:18px 16px 22px}
+  .privacy-topics{padding-left:22px}
+  .privacy-topics li{padding-left:2px}
+  .privacy-technical{padding:10px 12px}
+}
+@media print{dialog.privacy-dialog{display:none!important}}
+
+/* Personal notes and tasks, separately for each vault. */
+.notebook-tile{border-color:#765436}
+.notebook-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin:6px 0 24px}
+.notebook-heading h2{display:flex;align-items:center;gap:10px;font-size:25px;margin:0}
+.notebook-heading h2 .svg-icon{width:30px;height:30px}
+.notebook-add{display:flex;gap:10px}
+.notebook-section{margin:0 0 24px}
+.notebook-section h2{font-size:18px;color:var(--accent);margin-bottom:10px}
+.notebook-list{display:flex;flex-direction:column;gap:8px}
+.notebook-entry{display:flex;align-items:flex-start;gap:10px;padding:8px 10px;background:var(--surface);border:1px solid var(--line);border-radius:12px}
+.notebook-check{display:grid;place-items:center;flex:none;width:44px;min-height:44px;padding:9px;background:transparent;border:0}
+.notebook-check::before{content:"";grid-area:1/1;width:22px;height:22px;border:2px solid #878f98;border-radius:6px}
+.notebook-check[aria-checked="true"]::before{background:var(--accent);border-color:var(--accent)}
+.notebook-check svg{grid-area:1/1;z-index:1;width:19px;height:19px;stroke:#17191b;stroke-width:2.5}
+.notebook-text{flex:1;min-width:0;background:transparent;border:0;padding:10px 4px;line-height:1.55;text-align:left;font-weight:500;white-space:pre-wrap;overflow-wrap:anywhere}
+.notebook-done .notebook-text{color:var(--muted);text-decoration:line-through}
+.notebook-delete{display:grid;place-items:center;flex:none;width:44px;min-height:44px;padding:8px;border:0}
+.notebook-delete .svg-icon{width:20px;height:20px;stroke:var(--muted)}
+.notebook-delete:hover .svg-icon{stroke:var(--danger)}
+#notebook-input{display:block;width:100%;min-height:150px;max-width:100%;resize:vertical;font:inherit;line-height:1.6;background:var(--bg);color:var(--text);border:1px solid #525962;border-radius:10px;padding:12px}
+#notebook-input:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+#notebook-error:empty{display:none}
+@media(max-width:520px){
+  .notebook-add{width:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .notebook-add button{padding:10px 6px}
+  .notebook-entry{gap:4px;padding:6px}
+  .notebook-text{font-size:16px}
+}

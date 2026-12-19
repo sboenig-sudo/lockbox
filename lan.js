@@ -2,9 +2,9 @@
 
 /* Local peer transport. No signaling, STUN or TURN service is used. */
 const LockboxLAN = (() => {
-  const FORMAT='LOCKBOX-PAIR', VERSION=1, LIMIT=32*1024*1024, CHUNK=16384;
+  const FORMAT='LOCKBOX-PAIR', VERSION=2, LIMIT=32*1024*1024, CHUNK=16384;
   const encoder=new TextEncoder(), decoder=new TextDecoder('utf-8',{fatal:true});
-  const scopes=new Set(['privat','versammlung']);
+  const scopes=new Set(['both']);
   const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   function localAddress(address){
     if(/^[a-z0-9-]+\.local$/i.test(address))return true;
@@ -36,25 +36,27 @@ const LockboxLAN = (() => {
     if(sdp!==obj.sdp)throw Error('Nichtlokale oder ungültige Verbindungsdaten wurden abgewiesen.');
     return {format:FORMAT,version:VERSION,type,id:obj.id,scope:obj.scope,sdp};
   }
-  async function verificationCode(offer,answer){
-    const transcript=JSON.stringify([offer,answer]);
-    const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',encoder.encode(transcript)));
-    return (new DataView(digest.buffer).getUint32(0)%100000000).toString().padStart(8,'0');
+  async function authenticationKey(base,offer,answer){
+    const salt=await crypto.subtle.digest('SHA-256',encoder.encode(JSON.stringify(['LOCKBOX-LAN-AUTH-v2',offer,answer])));
+    return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:600000,hash:'SHA-256'},base,{name:'HMAC',hash:'SHA-256',length:256},false,['sign','verify']);
   }
+  const proofMessage=role=>encoder.encode('LOCKBOX-LAN-AUTH-v2/'+role);
+  function hex(bytes){return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');}
+  function unhex(text){if(typeof text!=='string'||!/[a-f0-9]{64}/.test(text)||text.length!==64)throw Error('Ungültiger Gerätenachweis.');return Uint8Array.from(text.match(/../g),s=>parseInt(s,16));}
   class Peer {
-    constructor(scope,callbacks){
+    constructor(scope,callbacks,base){
       if(!scopes.has(scope))throw Error('Ungültiger Tresor.');
       if(typeof RTCPeerConnection!=='function')throw Error('Dieser Browser unterstützt keine WLAN-Direktverbindung.');
-      this.scope=scope;this.cb=callbacks;this.pc=new RTCPeerConnection({iceServers:[],iceTransportPolicy:'all',iceCandidatePoolSize:0});
-      this.closed=false;this.connected=false;this.confirmed=false;this.remoteConfirmed=false;this.sending=false;
+      this.scope=scope;this.cb=callbacks;this.base=base;this.pc=new RTCPeerConnection({iceServers:[],iceTransportPolicy:'all',iceCandidatePoolSize:0});
+      this.closed=false;this.connected=false;this.confirmed=false;this.remoteConfirmed=false;this.sending=false;this.remoteReady=false;this.proofSent=false;this.proofReceived=null;this.verifying=false;
       this.localPrepared=false;this.remotePrepared=false;this.committing=false;this.localDone=false;this.remoteDone=false;this.finishReported=false;
-      this.received=null;this.expected=0;this.bytes=0;this.code=null;
+      this.received=null;this.expected=0;this.bytes=0;this.authPromise=null;
       this.pc.onconnectionstatechange=()=>{
         if(this.closed)return;
         if(['failed','closed'].includes(this.pc.connectionState))this.fail(Error('Die lokale Verbindung wurde unterbrochen.'));
       };
       this.pc.ondatachannel=event=>{
-        if(this.channel||event.channel.label!=='lockbox-v1'){event.channel.close();return;}
+        if(this.channel||event.channel.label!=='lockbox-v2'){event.channel.close();return;}
         this.attach(event.channel);
       };
       this.timeout=setTimeout(()=>this.fail(Error('Zeit für die Kopplung abgelaufen. Bitte erneut versuchen.')),240000);
@@ -71,42 +73,64 @@ const LockboxLAN = (() => {
       return filterSdp(this.pc.localDescription.sdp);
     }
     async offer(){
-      this.attach(this.pc.createDataChannel('lockbox-v1',{ordered:true}));
+      this.role='offer';
+      this.attach(this.pc.createDataChannel('lockbox-v2',{ordered:true}));
       await this.pc.setLocalDescription(await this.pc.createOffer());
       this.offerData={format:FORMAT,version:VERSION,type:'offer',id:crypto.randomUUID(),scope:this.scope,sdp:await this.gather()};
       return JSON.stringify(this.offerData);
     }
     async acceptOffer(text){
+      this.role='answer';
       this.offerData=parsePair(text,'offer');
       if(this.offerData.scope!==this.scope)throw Error('Bitte auf beiden Geräten denselben Bereich wählen.');
       await this.pc.setRemoteDescription({type:'offer',sdp:this.offerData.sdp});
       await this.pc.setLocalDescription(await this.pc.createAnswer());
       this.answerData={format:FORMAT,version:VERSION,type:'answer',id:this.offerData.id,scope:this.scope,sdp:await this.gather()};
-      await this.setCode();
+      this.setAuth();
       return JSON.stringify(this.answerData);
     }
     async acceptAnswer(text){
       this.answerData=parsePair(text,'answer');
       if(!this.offerData||this.answerData.id!==this.offerData.id||this.answerData.scope!==this.scope)throw Error('Antwort gehört nicht zu dieser Verbindung.');
+      this.setAuth();
       await this.pc.setRemoteDescription({type:'answer',sdp:this.answerData.sdp});
-      await this.setCode();
     }
-    async setCode(){
-      this.code=await verificationCode(this.offerData,this.answerData);
-      this.assertOpen();this.cb.code?.(this.code,this.connected);
+    setAuth(){
+      if(this.authPromise)throw Error('Kopplung bereits eingerichtet.');
+      this.authPromise=authenticationKey(this.base,this.offerData,this.answerData);
+      this.authPromise.catch(e=>this.fail(e));
+      this.authenticate();
+    }
+    authenticate(){
+      if(this.closed||!this.connected||!this.authPromise||this.signing)return;
+      this.signing=true;
+      (async()=>{
+        const key=await this.authPromise;
+        const proof=await crypto.subtle.sign('HMAC',key,proofMessage(this.role));
+        this.assertOpen();this.sendControl('proof',{value:hex(proof)});this.proofSent=true;
+        this.verifyProof();
+      })().catch(e=>this.fail(e));
+    }
+    verifyProof(){
+      if(this.closed||!this.proofSent||!this.proofReceived||this.verifying)return;
+      this.verifying=true;
+      (async()=>{
+        const key=await this.authPromise;
+        const remoteRole=this.role==='offer'?'answer':'offer';
+        const valid=await crypto.subtle.verify('HMAC',key,unhex(this.proofReceived),proofMessage(remoteRole));
+        this.assertOpen();
+        if(!valid)throw Error('Die Passwörter auf beiden Geräten stimmen nicht überein. Kein Datenabgleich.');
+        this.confirmed=true;this.sendControl('ready');this.start();
+      })().catch(e=>this.fail(e));
     }
     attach(channel){
       this.channel=channel;channel.binaryType='arraybuffer';
-      channel.onopen=()=>{if(this.closed)return;this.connected=true;this.cb.code?.(this.code,true);this.emit('Verbindung steht. Bitte Sicherheitscode auf beiden Geräten vergleichen.');};
+      channel.onopen=()=>{if(this.closed)return;this.connected=true;this.emit('Geräte werden geprüft …');this.authenticate();};
       channel.onclose=()=>{if(!this.closed&&!this.finishReported)this.fail(Error('Die Verbindung wurde geschlossen.'));};
       channel.onerror=()=>this.fail(Error('Fehler bei der lokalen Verbindung.'));
       channel.onmessage=event=>{try{this.message(event.data);}catch(e){this.fail(e);}};
     }
     sendControl(type,extra={}){this.assertOpen();if(this.channel?.readyState!=='open')throw Error('Geräte noch nicht verbunden.');this.channel.send(JSON.stringify({type,...extra}));}
-    confirm(){
-      if(!this.code||!this.connected||this.confirmed)throw Error('Bitte Kopplung zuerst abschließen.');
-      this.confirmed=true;this.sendControl('confirmed');this.emit('Warte auf Bestätigung des anderen Geräts …');this.start();
-    }
     start(){
       if(this.closed||!this.confirmed||!this.remoteConfirmed||this.sending)return;
       this.sending=true;this.emit('Verschlüsselte Daten werden abgeglichen …');
@@ -131,7 +155,9 @@ const LockboxLAN = (() => {
       if(typeof data==='string'){
         if(data.length>512)throw Error('Ungültige Steuerdaten.');
         const msg=JSON.parse(data);
-        if(msg.type==='confirmed'){if(this.remoteConfirmed)throw Error('Doppelte Bestätigung.');this.remoteConfirmed=true;this.start();return;}
+        if(msg.type==='error'){this.fail(Error('Das andere Gerät hat den Abgleich abgebrochen.'),false);return;}
+        if(msg.type==='proof'){if(this.proofReceived)throw Error('Doppelter Gerätenachweis.');unhex(msg.value);this.proofReceived=msg.value;this.verifyProof();return;}
+        if(msg.type==='ready'){if(this.remoteConfirmed||!this.proofReceived)throw Error('Ungültige Gerätebestätigung.');this.remoteConfirmed=true;this.start();return;}
         if(!this.confirmed||!this.remoteConfirmed)throw Error('Daten ohne bestätigte Geräteverbindung abgewiesen.');
         if(msg.type==='start'){
           if(this.received||this.localPrepared||!Number.isSafeInteger(msg.length)||msg.length<1||msg.length>LIMIT)throw Error('Ungültige Datenmenge.');
@@ -149,7 +175,6 @@ const LockboxLAN = (() => {
           if(!this.remotePrepared||this.remoteDone)throw Error('Ungültige Abschlussbestätigung.');
           this.remoteDone=true;this.finished();return;
         }
-        if(msg.type==='error'){this.fail(Error('Das andere Gerät hat den Abgleich abgebrochen.'),false);return;}
         throw Error('Unbekannte Steuerdaten.');
       }
       if(!(data instanceof ArrayBuffer)||!this.received||this.reading||!this.confirmed||!this.remoteConfirmed||data.byteLength>CHUNK||this.bytes+data.byteLength>this.expected)throw Error('Ungültiger Datenblock.');
@@ -178,9 +203,9 @@ const LockboxLAN = (() => {
     }
     close(){
       if(this.closed)return;this.closed=true;clearTimeout(this.timeout);
-      this.received?.fill(0);this.received=null;this.prepared=null;
+      this.received?.fill(0);this.received=null;this.prepared=null;this.base=null;this.authPromise=null;this.proofReceived=null;
       try{this.channel?.close();}catch{}try{this.pc.close();}catch{}
     }
   }
-  return {Peer,parsePair,verificationCode,filterSdp};
+  return {Peer,parsePair,authenticationKey,filterSdp};
 })();
