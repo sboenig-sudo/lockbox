@@ -72,7 +72,7 @@ function enter(which){clearPreview();scope=which;folder=null;search='';searchOpe
 function home(){if(!session)return;clearPreview();scope=null;folder=null;search='';searchOpen=false;selected=null;view='home';render();window.scrollTo(0,0);}
 function goFolder(id){folder=id||null;search='';searchOpen=false;selected=null;clearPreview();view='files';render();window.scrollTo(0,0);}
 function topButtons(){const show=!!session;$('#settings').hidden=!show;$('#lock').hidden=!show;$('#switch-scope').hidden=!(show&&scope);$('#overview-nav').hidden=!(show&&scope&&(view==='doc'||view==='notebook'||(view==='files'&&(folder||searchOpen))));}
-function render(){topButtons();clearPreview();app.classList.remove('pdf-document');document.body.classList.remove('pdf-view');if(!session){renderLogin();return;}if(view==='home'){app.innerHTML='<section class="hero"><img src="icon-192.png" alt=""><h1>LOCK<span class="accent">BOX</span></h1><p>Persönlich. Sicher. Lokal.</p></section><div class="scope-grid">'+SCOPES.map(k=>'<button class="scope-tile" data-act="enter" data-id="'+k+'">'+icon(k==='privat'?'home':'users')+'<span>'+LABEL[k]+'</span><small>'+session[k].state.files.filter(f=>!isNotebookRecord(f)).length+' Dateien</small></button>').join('')+'</div><div class="actions centered">'+btn('backup','Datensicherung','backup')+btn('sync','Synchronisieren','sync','primary')+'</div>';return;}if(view==='files')return renderFiles();if(view==='notebook')return renderNotebook();if(view==='doc')return renderDoc();if(view==='settings')return renderSettings();}
+function render(){topButtons();clearPreview();app.classList.remove('pdf-document');document.body.classList.remove('pdf-view');if(!session){renderLogin();return;}if(view==='home'){app.innerHTML='<section class="hero"><img src="icon-192.png" alt=""><h1>LOCK<span class="accent">BOX</span></h1><p>Persönlich. Sicher. Lokal.</p></section><div class="scope-grid">'+SCOPES.map(k=>'<button class="scope-tile" data-act="enter" data-id="'+k+'">'+icon(k==='privat'?'home':'users')+'<span>'+LABEL[k]+'</span><small>'+session[k].state.files.filter(f=>!isNotebookRecord(f)).length+' Dateien</small></button>').join('')+'</div><div class="actions centered">'+btn('backup','Datensicherung','backup')+btn('sync','Synchronisieren','','primary')+'</div>';return;}if(view==='files')return renderFiles();if(view==='notebook')return renderNotebook();if(view==='doc')return renderDoc();if(view==='settings')return renderSettings();}
 function renderLogin(){app.innerHTML='<section class="center panel"><img src="icon-192.png" class="logo-large" alt=""><h1>'+(stored?'Anmelden':'LOCKBOX einrichten')+'</h1><p class="subtitle">'+(stored?'Deine geschützte Dokumentenablage':'Ein Passwort für beide getrennten Bereiche.')+'</p><form id="loginform"><label for="pw">Passwort</label><input id="pw" type="password" autocomplete="'+(stored?'current-password':'new-password')+'" required '+(!stored?'minlength="12"':'')+'>'+(!stored?'<label for="pw2">Passwort wiederholen</label><input id="pw2" type="password" minlength="12" autocomplete="new-password" required><p class="hint">Mindestens 12 Zeichen, möglichst eine lange einzigartige Passphrase. Ohne Passwort ist keine Wiederherstellung möglich.</p>':'')+'<button class="primary wide" type="submit">'+(stored?'Anmelden':'Tresore erstellen')+'</button><p class="error" id="login-error"></p></form></section>';$('#loginform').addEventListener('submit',login);}
 async function login(ev){ev.preventDefault();if(busy)return;const pw=$('#pw').value,field=$('#login-error');if(!stored&&(pw.length<12||pw!==$('#pw2').value)){field.textContent='Die Passwörter stimmen nicht überein oder sind zu kurz.';return;}busy=true;const button=ev.target.querySelector('button');button.disabled=true;field.textContent='Tresore werden '+(stored?'entschlüsselt …':'verschlüsselt …');const gen=epoch;try{const existing=await readAll(),out={},updates={},base=await passwordKey(pw);if(!!existing.privat!==!!existing.versammlung)throw Error('Ein Tresor fehlt. Bitte nicht neu einrichten; Sicherung prüfen.');for(const k of SCOPES){let e=existing[k];const salt=e?e.salt:b64(random(16));const key=await deriveVaultKey(base,salt);const state=e?await openEnvelope(e,key,k):initial(k);if(!e){e=await seal(k,state,key,salt);updates[k]=e;}out[k]={key,e,state};}if(Object.keys(updates).length)await persist(updates,{privat:null,versammlung:null});stored=true;if(gen!==epoch)return;session=out;credentialKey=base;activity=time();view='home';scope=null;folder=null;render();navigator.storage?.persist?.().catch(()=>{});}catch(e){field.textContent=e.message;}finally{busy=false;button.disabled=false;}}
 function folderPath(id,s=st()){const result=[];let cursor=id;while(cursor){const f=s.folders.find(x=>x.id===cursor);if(!f)break;result.unshift(f);cursor=f.parent;}return result;}
@@ -194,6 +194,24 @@ function pdfPageSize(base,width,dpr=1){
   const ratio=Math.min(Math.max(1,dpr),2,Math.sqrt(10000000/(cssWidth*cssHeight)));
   return {cssWidth,cssHeight,renderScale:scale*ratio};
 }
+// PDF coordinates are measured from the page's origin, not the HTML viewport.
+function pdfLinkBox(viewport,rect){
+  if(!Array.isArray(rect)||rect.length!==4||!rect.every(Number.isFinite))return null;
+  const [x1,y1,x2,y2]=viewport.convertToViewportRectangle(rect);
+  const xMin=Math.max(0,Math.min(x1,x2)),xMax=Math.min(viewport.width,Math.max(x1,x2));
+  const yMin=Math.max(0,Math.min(y1,y2)),yMax=Math.min(viewport.height,Math.max(y1,y2));
+  if(![xMin,xMax,yMin,yMax].every(Number.isFinite)||xMax<=xMin||yMax<=yMin)return null;
+  return {left:xMin/viewport.width*100,top:yMin/viewport.height*100,
+    width:(xMax-xMin)/viewport.width*100,height:(yMax-yMin)/viewport.height*100};
+}
+async function pdfDestinationPage(doc,dest){
+  const target=typeof dest==='string'?await doc.getDestination(dest):dest;
+  if(!Array.isArray(target)||!target.length)return null;
+  const ref=target[0];
+  const index=Number.isInteger(ref)?ref:
+    (ref&&Number.isInteger(ref.num)&&Number.isInteger(ref.gen)?await doc.getPageIndex(ref):-1);
+  return Number.isInteger(index)&&index>=0&&index<doc.numPages?index+1:null;
+}
 function showPdf(file,container){
   container.classList.add('pdf-preview');
   container.innerHTML='<p class="progress">PDF wird geöffnet …</p>';
@@ -264,8 +282,36 @@ function showPdf(file,container){
           owner.renderTask=task;
           await task.promise;
           if(owner.disposed||request!==owner.generation)return;
+          // Keep the PDF read-only: only local page destinations receive touch targets.
+          // External links, interactive forms and PDF actions are not executed.
+          let annotations=[];
+          try{annotations=await page.getAnnotations({intent:'display'});}catch{}
+          if(owner.disposed||request!==owner.generation)return;
+          const links=[];
+          for(const annotation of annotations){
+            if(annotation.subtype!=='Link'||!annotation.dest||annotation.url||annotation.unsafeUrl||annotation.action)continue;
+            const box=pdfLinkBox(viewport,annotation.rect);
+            if(!box)continue;
+            const button=document.createElement('button');
+            button.type='button';button.className='pdf-link';
+            button.setAttribute('aria-label','Zur verknüpften PDF-Seite');
+            for(const [key,value] of Object.entries(box))button.style[key]=value+'%';
+            button.onclick=async()=>{
+              if(owner.disposed||number!==pageNumber||request!==owner.generation)return;
+              try{
+                const target=await pdfDestinationPage(doc,annotation.dest);
+                if(owner.disposed||number!==pageNumber||request!==owner.generation)return;
+                if(target===null)notify('Das Sprungziel ist nicht verfügbar.');
+                else if(target===number)window.scrollTo(0,0);
+                else changePage(target);
+              }catch{
+                if(!owner.disposed&&number===pageNumber&&request===owner.generation)notify('Das Sprungziel ist nicht verfügbar.');
+              }
+            };
+            links.push(button);
+          }
           if(owner.canvas){owner.canvas.width=0;owner.canvas.height=0;}
-          owner.canvas=canvas;stage.style.height=size.cssHeight+'px';stage.replaceChildren(canvas);
+          owner.canvas=canvas;stage.style.height=size.cssHeight+'px';stage.replaceChildren(canvas,...links);
           stage.removeAttribute('aria-busy');
           if(scrollToTop){scrollToTop=false;window.scrollTo(0,0);}
         }catch(error){

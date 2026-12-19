@@ -1,5 +1,5 @@
 'use strict';
-const CACHE='lockbox-shell-0.4.2';
+const CACHE='lockbox-shell-0.4.3';
 const FILES=['index.html','style.css','app.js','lan.js','qr-libs.js','qr-pair.js','pdf.js','pdf.worker.js','manifest.webmanifest','icon-192.png','icon-512.png'].map(file=>new URL(file,self.registration.scope).href);
 
 self.addEventListener('install',event=>{
