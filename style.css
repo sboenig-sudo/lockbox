@@ -167,3 +167,19 @@ dialog.privacy-dialog{width:calc(100% - 32px);max-width:780px;max-height:min(90d
   .notebook-entry{gap:4px;padding:6px}
   .notebook-text{font-size:16px}
 }
+
+/* Emergency release preparation: deliberately local, private-only. */
+.emergency-tile{border-color:#70543b}
+.emergency-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:20px 0}
+.emergency-person{min-width:0}
+.emergency-person h2{display:flex;align-items:center;gap:10px;color:var(--accent);margin-bottom:18px}
+.emergency-document{display:flex;flex-direction:column;justify-content:space-between;align-items:stretch;gap:12px;padding:14px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.emergency-document strong{font-size:15px;line-height:1.35}
+.emergency-document button{display:flex;justify-content:center;align-items:center;gap:8px;font-size:14px;min-height:44px}
+.emergency-document button .svg-icon{width:20px;height:20px}
+.emergency-directory,.emergency-note{font-size:13px;overflow-wrap:anywhere;margin:12px 0 0}
+.emergency-publish{margin:0 0 16px}
+.emergency-admin-link{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:46px;padding:11px 16px;border:1px solid var(--accent);border-radius:11px;background:var(--accent);color:#17191b;text-decoration:none;font-weight:650}
+.emergency-admin-link:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+#emergency-file{max-width:100%}
+@media(max-width:600px){.emergency-grid{grid-template-columns:1fr;gap:12px}.emergency-admin-link{display:flex;width:100%}}
